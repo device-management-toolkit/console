@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Masterminds/squirrel"
@@ -967,6 +969,7 @@ func TestDeviceRepo_Update(t *testing.T) {
 			`)
 			require.NoError(t, err)
 
+			migrateDeviceInventoryForTest(t, dbConn)
 			tc.setup(dbConn)
 
 			sqlConfig := &db.SQL{
@@ -1091,6 +1094,7 @@ func TestDeviceRepo_Insert(t *testing.T) {
 			t.Parallel()
 
 			dbConn := setupDeviceTable(t)
+			migrateDeviceInventoryForTest(t, dbConn)
 			tc.setup(dbConn)
 
 			sqlConfig := &db.SQL{
@@ -1576,4 +1580,198 @@ func TestDeviceRepo_GetDeviceStateCounts_Error(t *testing.T) {
 	var dbErr repoerrors.DatabaseError
 
 	assert.True(t, errors.As(err, &dbErr))
+}
+
+func migrateDeviceInventoryForTest(t *testing.T, pool *sql.DB) {
+	t.Helper()
+
+	migration, err := os.ReadFile("../../app/migrations/20261127000000_device_inventory.up.sql")
+	require.NoError(t, err)
+
+	_, err = pool.ExecContext(t.Context(), string(migration))
+	require.NoError(t, err)
+}
+
+func TestDeviceRepo_ListMigratedInventory(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	pool := setupDeviceTable(t)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+
+	for _, seed := range []struct{ guid, tenant, tags, version string }{
+		{"1", "a", "lab,100%", "9.5"},
+		{"2", "a", "lab,100%", "16.1"},
+		{"3", "b", "lab,100%", "18.0"},
+		{"4", "a", "office", "19.0"},
+	} {
+		_, err := pool.ExecContext(ctx, "INSERT INTO devices (guid, tenantid, tags, deviceinfo, discovered) VALUES (?, ?, ?, ?, ?)",
+			seed.guid, seed.tenant, seed.tags, `{"fwSku":"8","osDistro":"Ubuntu","fwVersion":"`+seed.version+`","lmsInstalled":false}`, true)
+		require.NoError(t, err)
+	}
+
+	migrateDeviceInventoryForTest(t, pool)
+	repo := sqldb.NewDeviceRepo(&db.SQL{Pool: pool, Builder: squirrel.StatementBuilder, IsEmbedded: true}, mocks.NewMockLogger(nil))
+	require.NoError(t, repo.BackfillDeviceInventory(ctx))
+	require.NoError(t, repo.BackfillDeviceInventory(ctx))
+
+	query := entity.DeviceListQuery{
+		Tags: "lab,100%", TagMethod: "AND", Discovered: true, Count: true, Top: 1,
+		Filter: &entity.DeviceFilter{Operator: "and", Children: []*entity.DeviceFilter{
+			{Operator: "or", Children: []*entity.DeviceFilter{
+				{Operator: "contains", Field: entity.DeviceOS, Value: "ubuntu"},
+				{Operator: "eq", Field: entity.DeviceSKU, Value: "ism"},
+			}},
+			{Operator: "eq", Field: entity.DeviceLMS, Value: "false"},
+		}},
+		Order: []entity.DeviceSort{{Field: entity.DeviceAMTVersion, Descending: true}},
+	}
+	results, count, err := repo.ListDevices(ctx, "a", query)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+	require.Len(t, results, 1)
+	require.Equal(t, "2", results[0].GUID)
+
+	query.Skip = 1
+	results, count, err = repo.ListDevices(ctx, "a", query)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+	require.Len(t, results, 1)
+	require.Equal(t, "1", results[0].GUID)
+
+	discovered := true
+	d := &entity.Device{
+		GUID: "5", TenantID: "a", Tags: "lab,100%", Discovered: &discovered, CertHash: Certhash,
+		DeviceInfo: `{"osName":"Ubuntu","fwVersion":"20","lmsInstalled":false}`,
+	}
+	_, err = repo.Insert(ctx, d)
+	require.NoError(t, err)
+
+	query.Skip = 0
+	results, count, err = repo.ListDevices(ctx, "a", query)
+	require.NoError(t, err)
+	require.Equal(t, 3, count)
+	require.Len(t, results, 1)
+	require.Equal(t, d.GUID, results[0].GUID)
+
+	d.DeviceInfo = `{"osName":"Windows","fwVersion":"20","lmsInstalled":false}`
+	updated, err := repo.Update(ctx, d)
+	require.NoError(t, err)
+	require.True(t, updated)
+
+	results, count, err = repo.ListDevices(ctx, "a", query)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+	require.Len(t, results, 1)
+	require.Equal(t, "2", results[0].GUID)
+}
+
+func TestDeviceRepo_ListInventoryQueries(t *testing.T) {
+	t.Parallel()
+
+	pool := setupDeviceTable(t)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	migrateDeviceInventoryForTest(t, pool)
+
+	repo := sqldb.NewDeviceRepo(&db.SQL{Pool: pool, Builder: squirrel.StatementBuilder, IsEmbedded: true}, mocks.NewMockLogger(nil))
+
+	for _, device := range []*entity.Device{
+		{
+			GUID: "a", TenantID: "lab", Hostname: "Zulu", FriendlyName: "Zulu", DNSSuffix: "Zulu",
+			MPSInstance: "Zulu", MPSUsername: "Zulu", ConnectionStatus: true, CertHash: Certhash,
+			DeviceInfo: `{"fwSku":"8","osDistro":"Windows 11","osName":"linux","fwVersion":"16.10","currentMode":"Admin","lmsInstalled":true}`,
+		},
+		{
+			GUID: "b", TenantID: "lab", Hostname: "alpha", FriendlyName: "alpha", DNSSuffix: "alpha",
+			MPSInstance: "alpha", MPSUsername: "alpha", CertHash: Certhash,
+			DeviceInfo: `{"fwSku":"16","osDistro":"Fedora","fwVersion":"9.5","currentMode":"Client Control Mode","lmsInstalled":false}`,
+		},
+		{
+			GUID: "c", TenantID: "lab", Hostname: "Beta", FriendlyName: "Beta", DNSSuffix: "Beta",
+			MPSInstance: "Beta", MPSUsername: "Beta", CertHash: Certhash,
+			DeviceInfo: `{"osName":"Ubuntu","fwVersion":"16.2","currentMode":"Admin Control Mode"}`,
+		},
+	} {
+		_, err := repo.Insert(t.Context(), device)
+		require.NoError(t, err)
+	}
+
+	assertList := func(t *testing.T, query entity.DeviceListQuery, expected string) {
+		t.Helper()
+
+		query.Count = true
+		rows, count, err := repo.ListDevices(t.Context(), "lab", query)
+		require.NoError(t, err)
+		require.Equal(t, len(expected), count)
+
+		var guids strings.Builder
+		for index := range rows {
+			guids.WriteString(rows[index].GUID)
+		}
+
+		require.Equal(t, expected, guids.String())
+	}
+
+	for _, test := range []struct {
+		field, ascending, descending string
+	}{
+		{entity.DeviceSKU, "bca", "acb"},
+		{entity.DeviceOS, "bca", "acb"},
+		{entity.DeviceAMTVersion, "bca", "acb"},
+		{entity.DeviceMode, "acb", "bac"},
+		{entity.DeviceLMS, "cba", "abc"},
+		{"hostname", "bca", "acb"},
+		{"friendlyName", "bca", "acb"},
+		{"mpsInstance", "bca", "acb"},
+		{"mpsusername", "bca", "acb"},
+		{"dnsSuffix", "bca", "acb"},
+		{"connectionStatus", "bca", "abc"},
+		{"guid", "abc", "cba"},
+	} {
+		t.Run("sort/"+test.field, func(t *testing.T) {
+			t.Parallel()
+
+			assertList(t, entity.DeviceListQuery{Order: []entity.DeviceSort{{Field: test.field}}}, test.ascending)
+			assertList(t, entity.DeviceListQuery{Order: []entity.DeviceSort{{Field: test.field, Descending: true}}}, test.descending)
+		})
+	}
+
+	vpro := &entity.DeviceFilter{Operator: "eq", Field: entity.DeviceSKU, Value: "vpro"}
+	ism := &entity.DeviceFilter{Operator: "eq", Field: entity.DeviceSKU, Value: "ism"}
+	lmsFalse := &entity.DeviceFilter{Operator: "eq", Field: entity.DeviceLMS, Value: "false"}
+
+	for _, test := range []struct {
+		name     string
+		filter   *entity.DeviceFilter
+		expected string
+	}{
+		{"sku", vpro, "a"},
+		{"OS fallback", &entity.DeviceFilter{Operator: "contains", Field: entity.DeviceOS, Value: "ubuntu"}, "c"},
+		{"OS product name takes precedence", &entity.DeviceFilter{Operator: "contains", Field: entity.DeviceOS, Value: "linux"}, ""},
+		{"AMT version prefix", &entity.DeviceFilter{Operator: "startswith", Field: entity.DeviceAMTVersion, Value: "16."}, "ac"},
+		{"activation aliases", &entity.DeviceFilter{Operator: "eq", Field: entity.DeviceMode, Value: "acm"}, "ac"},
+		{"LMS false excludes unknown", lmsFalse, "b"},
+		{"LMS true", &entity.DeviceFilter{Operator: "eq", Field: entity.DeviceLMS, Value: "true"}, "a"},
+		{"AND takes precedence", &entity.DeviceFilter{Operator: "or", Children: []*entity.DeviceFilter{
+			vpro, {Operator: "and", Children: []*entity.DeviceFilter{ism, lmsFalse}},
+		}}, "ab"},
+		{"parentheses change precedence", &entity.DeviceFilter{Operator: "and", Children: []*entity.DeviceFilter{
+			{Operator: "or", Children: []*entity.DeviceFilter{vpro, ism}}, lmsFalse,
+		}}, "b"},
+	} {
+		t.Run("filter/"+test.name, func(t *testing.T) {
+			t.Parallel()
+
+			assertList(t, entity.DeviceListQuery{Filter: test.filter}, test.expected)
+		})
+	}
+
+	t.Run("multi-field tie-break", func(t *testing.T) {
+		t.Parallel()
+
+		assertList(t, entity.DeviceListQuery{Order: []entity.DeviceSort{
+			{Field: entity.DeviceMode}, {Field: "hostname"},
+		}}, "cab")
+	})
 }

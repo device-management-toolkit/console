@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/Masterminds/squirrel"
 
 	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/repoerrors"
@@ -86,14 +90,14 @@ func (r *DeviceRepo) Get(_ context.Context, top, skip int, tenantID string) ([]e
 	}
 
 	sqlQuery, _, err := r.Builder.
-		Select("guid",
-			"hostname",
+		Select(deviceGUIDColumn,
+			deviceHostnameColumn,
 			"tags",
 			"mpsinstance",
 			"connectionstatus",
 			"mpsusername",
-			"tenantid",
-			"friendlyname",
+			deviceTenantColumn,
+			deviceFriendlyNameColumn,
 			"dnssuffix",
 			"deviceinfo",
 			"username",
@@ -103,7 +107,7 @@ func (r *DeviceRepo) Get(_ context.Context, top, skip int, tenantID string) ([]e
 			"certhash").
 		From("devices").
 		Where("tenantid = ?", tenantID).
-		OrderBy("guid").
+		OrderBy(deviceGUIDColumn).
 		Limit(limitedTop).
 		Offset(limitedSkip).
 		ToSql()
@@ -177,36 +181,43 @@ func (r *DeviceRepo) getFiltered(op, whereClause string, whereArgs []any, top, s
 		limitedSkip = uint64(skip)
 	}
 
-	sqlQuery, args, err := r.Builder.
+	return r.readDeviceList(context.Background(), r.deviceListRows().
+		Where("tenantid = ?", tenantID).
+		Where(whereClause, whereArgs...).
+		OrderBy(deviceGUIDColumn).
+		Limit(limitedTop).
+		Offset(limitedSkip), op)
+}
+
+func (r *DeviceRepo) deviceListRows() squirrel.SelectBuilder {
+	return r.Builder.
 		Select(
-			"guid",
-			"hostname",
-			"tags",
-			"mpsinstance",
+			deviceGUIDColumn,
+			"COALESCE(hostname, '')",
+			"COALESCE(tags, '')",
+			"COALESCE(mpsinstance, '')",
 			"connectionstatus",
-			"mpsusername",
-			"tenantid",
-			"friendlyname",
-			"dnssuffix",
-			"deviceinfo",
-			"username",
-			"password",
+			"COALESCE(mpsusername, '')",
+			deviceTenantColumn,
+			"COALESCE(friendlyname, '')",
+			"COALESCE(dnssuffix, '')",
+			"COALESCE(deviceinfo, '')",
+			"COALESCE(username, '')",
+			"COALESCE(password, '')",
 			"usetls",
 			"allowselfsigned",
 			"certhash",
 		).
-		From("devices").
-		Where("tenantid = ?", tenantID).
-		Where(whereClause, whereArgs...).
-		OrderBy("guid").
-		Limit(limitedTop).
-		Offset(limitedSkip).
-		ToSql()
+		From("devices")
+}
+
+func (r *DeviceRepo) readDeviceList(ctx context.Context, builder squirrel.SelectBuilder, op string) ([]entity.Device, error) {
+	sqlQuery, args, err := builder.ToSql()
 	if err != nil {
 		return nil, ErrDeviceDatabase.Wrap(op, "r.Builder: ", err)
 	}
 
-	rows, err := r.Pool.QueryContext(context.Background(), sqlQuery, args...)
+	rows, err := r.Pool.QueryContext(ctx, sqlQuery, args...)
 	if err != nil {
 		return nil, ErrDeviceDatabase.Wrap(op, "r.Pool.Query", err)
 	}
@@ -262,14 +273,14 @@ func (r *DeviceRepo) countFiltered(op, whereClause string, whereArgs []any, tena
 func (r *DeviceRepo) GetByID(_ context.Context, guid, tenantID string) (*entity.Device, error) {
 	sqlQuery, _, err := r.Builder.
 		Select(
-			"guid",
-			"hostname",
+			deviceGUIDColumn,
+			deviceHostnameColumn,
 			"tags",
 			"mpsinstance",
 			"connectionstatus",
 			"mpsusername",
-			"tenantid",
-			"friendlyname",
+			deviceTenantColumn,
+			deviceFriendlyNameColumn,
 			"dnssuffix",
 			"deviceinfo",
 			"username",
@@ -327,14 +338,14 @@ func (r *DeviceRepo) GetByID(_ context.Context, guid, tenantID string) (*entity.
 func (r *DeviceRepo) GetByGUID(ctx context.Context, guid string) (*entity.Device, error) {
 	sqlQuery, _, err := r.Builder.
 		Select(
-			"guid",
-			"hostname",
+			deviceGUIDColumn,
+			deviceHostnameColumn,
 			"tags",
 			"mpsinstance",
 			"connectionstatus",
 			"mpsusername",
-			"tenantid",
-			"friendlyname",
+			deviceTenantColumn,
+			deviceFriendlyNameColumn,
 			"dnssuffix",
 			"deviceinfo",
 			"username",
@@ -424,14 +435,14 @@ func (r *DeviceRepo) GetDistinctTags(_ context.Context, tenantID string) ([]stri
 
 func (r *DeviceRepo) GetByTags(_ context.Context, tags []string, method string, limit, offset int, tenantID string) ([]entity.Device, error) {
 	builder := r.Builder.
-		Select("guid",
-			"hostname",
+		Select(deviceGUIDColumn,
+			deviceHostnameColumn,
 			"tags",
 			"mpsinstance",
 			"connectionstatus",
 			"mpsusername",
-			"tenantid",
-			"friendlyname",
+			deviceTenantColumn,
+			deviceFriendlyNameColumn,
 			"dnssuffix",
 			"deviceinfo").
 		From("devices")
@@ -465,7 +476,7 @@ func (r *DeviceRepo) GetByTags(_ context.Context, tags []string, method string, 
 		limitedOffset = uint64(offset)
 	}
 
-	sqlQuery, args, err := builder.OrderBy("guid").
+	sqlQuery, args, err := builder.OrderBy(deviceGUIDColumn).
 		Limit(limitedLimit).
 		Offset(limitedOffset).
 		ToSql()
@@ -522,16 +533,16 @@ func (r *DeviceRepo) Delete(_ context.Context, guid, tenantID string) (bool, err
 
 // Update -.
 func (r *DeviceRepo) Update(_ context.Context, d *entity.Device) (bool, error) {
-	sqlQuery, args, err := r.Builder.
+	builder := r.Builder.
 		Update("devices").
-		Set("guid", d.GUID).
-		Set("hostname", d.Hostname).
+		Set(deviceGUIDColumn, d.GUID).
+		Set(deviceHostnameColumn, d.Hostname).
 		Set("tags", d.Tags).
 		Set("mpsinstance", d.MPSInstance).
 		Set("connectionstatus", d.ConnectionStatus).
 		Set("mpsusername", d.MPSUsername).
-		Set("tenantid", d.TenantID).
-		Set("friendlyname", d.FriendlyName).
+		Set(deviceTenantColumn, d.TenantID).
+		Set(deviceFriendlyNameColumn, d.FriendlyName).
 		Set("dnssuffix", d.DNSSuffix).
 		Set("deviceinfo", d.DeviceInfo).
 		Set("username", d.Username).
@@ -543,8 +554,14 @@ func (r *DeviceRepo) Update(_ context.Context, d *entity.Device) (bool, error) {
 		Set("certhash", d.CertHash).
 		Set("currentmode", d.CurrentMode).
 		Set("discovered", d.Discovered).
-		Where("guid = ? AND tenantid = ?", d.GUID, d.TenantID).
-		ToSql()
+		Where("guid = ? AND tenantid = ?", d.GUID, d.TenantID)
+
+	projection := entity.DeviceListFields(d)
+	for _, field := range slices.Sorted(maps.Keys(projection)) {
+		builder = builder.Set(field, projection[field])
+	}
+
+	sqlQuery, args, err := builder.ToSql()
 	if err != nil {
 		return false, ErrDeviceDatabase.Wrap("Update", "r.Builder", err)
 	}
@@ -613,10 +630,24 @@ func (r *DeviceRepo) UpdateLastSeen(_ context.Context, guid string) error {
 
 // Insert -.
 func (r *DeviceRepo) Insert(_ context.Context, d *entity.Device) (string, error) {
-	insertBuilder := r.Builder.
-		Insert("devices").
-		Columns("guid", "hostname", "tags", "mpsinstance", "connectionstatus", "mpsusername", "tenantid", "friendlyname", "dnssuffix", "deviceinfo", "username", "password", "mpspassword", "mebxpassword", "usetls", "allowselfsigned", "certhash", "currentmode", "discovered").
-		Values(d.GUID, d.Hostname, d.Tags, d.MPSInstance, d.ConnectionStatus, d.MPSUsername, d.TenantID, d.FriendlyName, d.DNSSuffix, d.DeviceInfo, d.Username, d.Password, d.MPSPassword, d.MEBXPassword, d.UseTLS, d.AllowSelfSigned, d.CertHash, d.CurrentMode, d.Discovered)
+	columns := []string{
+		deviceGUIDColumn, deviceHostnameColumn, "tags", "mpsinstance", "connectionstatus", "mpsusername", deviceTenantColumn,
+		deviceFriendlyNameColumn, "dnssuffix", "deviceinfo", "username", "password", "mpspassword", "mebxpassword",
+		"usetls", "allowselfsigned", "certhash", "currentmode", "discovered",
+	}
+	values := []any{
+		d.GUID, d.Hostname, d.Tags, d.MPSInstance, d.ConnectionStatus, d.MPSUsername, d.TenantID,
+		d.FriendlyName, d.DNSSuffix, d.DeviceInfo, d.Username, d.Password, d.MPSPassword, d.MEBXPassword,
+		d.UseTLS, d.AllowSelfSigned, d.CertHash, d.CurrentMode, d.Discovered,
+	}
+	projection := entity.DeviceListFields(d)
+
+	for _, field := range slices.Sorted(maps.Keys(projection)) {
+		columns = append(columns, field)
+		values = append(values, projection[field])
+	}
+
+	insertBuilder := r.Builder.Insert("devices").Columns(columns...).Values(values...)
 
 	if !r.IsEmbedded {
 		insertBuilder = insertBuilder.Suffix("RETURNING xmin::text")
@@ -649,14 +680,14 @@ func (r *DeviceRepo) Insert(_ context.Context, d *entity.Device) (string, error)
 func (r *DeviceRepo) GetByColumn(_ context.Context, columnName, queryValue, tenantID string) ([]entity.Device, error) {
 	sqlQuery, _, err := r.Builder.
 		Select(
-			"guid",
-			"hostname",
+			deviceGUIDColumn,
+			deviceHostnameColumn,
 			"tags",
 			"mpsinstance",
 			"connectionstatus",
 			"mpsusername",
-			"tenantid",
-			"friendlyname",
+			deviceTenantColumn,
+			deviceFriendlyNameColumn,
 			"dnssuffix",
 			"deviceinfo",
 			"username",

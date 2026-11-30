@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Masterminds/squirrel"
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres" // postgres driver
 	dbdbdb "github.com/golang-migrate/migrate/v4/database/sqlite"
@@ -21,6 +22,7 @@ import (
 	_ "modernc.org/sqlite" // sqlite3 driver
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/usecase/sqldb"
 	"github.com/device-management-toolkit/console/pkg/db"
 )
 
@@ -123,7 +125,7 @@ func setupLocalDB(migrationsSource source.Driver) error {
 
 	defer m.Close()
 
-	return nil
+	return backfillSQLInventory(sqlDB)
 }
 
 func setupHostedDB(migrationsSource source.Driver, databaseURL string) error {
@@ -166,11 +168,24 @@ func setupHostedDB(migrationsSource source.Driver, databaseURL string) error {
 
 	if errors.Is(err, migrate.ErrNoChange) {
 		log.Printf("Migrate: no change")
-
-		return nil
+	} else {
+		log.Printf("Migrate: up success")
 	}
 
-	log.Printf("Migrate: up success")
+	pool, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		return fmt.Errorf("open PostgreSQL inventory backfill connection: %w", err)
+	}
+	defer pool.Close()
+
+	return backfillSQLInventory(pool)
+}
+
+func backfillSQLInventory(pool *sql.DB) error {
+	database := &db.SQL{Pool: pool, Builder: squirrel.StatementBuilder.PlaceholderFormat(squirrel.Dollar)}
+	if err := sqldb.NewDeviceRepo(database, nil).BackfillDeviceInventory(context.Background()); err != nil {
+		return fmt.Errorf("backfill device inventory: %w", err)
+	}
 
 	return nil
 }
