@@ -247,6 +247,33 @@ func (uc *UseCase) UpdateConnectionStatus(ctx context.Context, guid string, stat
 	return nil
 }
 
+func (uc *UseCase) SetConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	err := uc.repo.SetConnectionInstance(ctx, strings.ToLower(guid), instanceName)
+	if err != nil {
+		return ErrDatabase.Wrap("SetConnectionInstance", "uc.repo.SetConnectionInstance", err)
+	}
+
+	return nil
+}
+
+func (uc *UseCase) ClearConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	err := uc.repo.ClearConnectionInstance(ctx, strings.ToLower(guid), instanceName)
+	if err != nil {
+		return ErrDatabase.Wrap("ClearConnectionInstance", "uc.repo.ClearConnectionInstance", err)
+	}
+
+	return nil
+}
+
+func (uc *UseCase) ClearInstanceStatus(ctx context.Context, instanceName string) error {
+	err := uc.repo.ClearInstanceStatus(ctx, instanceName)
+	if err != nil {
+		return ErrDatabase.Wrap("ClearInstanceStatus", "uc.repo.ClearInstanceStatus", err)
+	}
+
+	return nil
+}
+
 func (uc *UseCase) UpdateLastSeen(ctx context.Context, guid string) error {
 	err := uc.repo.UpdateLastSeen(ctx, strings.ToLower(guid))
 	if err != nil {

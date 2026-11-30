@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
 
 	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/repoerrors"
@@ -395,4 +396,107 @@ func TestDeviceRepo_Delete_NoMatch(t *testing.T) {
 	ok, err := repo.Delete(context.Background(), "ghost", "t1")
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+func TestDeviceRepo_SetConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	commands := make(chan bson.Raw, 1)
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, started *event.CommandStartedEvent) {
+		if started.CommandName == "update" {
+			commands <- append(bson.Raw(nil), started.Command...)
+		}
+	}}
+	db, md := newMockedDB(t, monitor)
+	md.AddResponses(updateResponse(1))
+
+	repo := mongo.NewDeviceRepo(db)
+	require.NoError(t, repo.SetConnectionInstance(context.Background(), "guid1", "console-1"))
+
+	updates, err := (<-commands).Lookup("updates").Array().Values()
+	require.NoError(t, err)
+	require.Len(t, updates, 1)
+	update := updates[0].Document()
+	require.Equal(t, "guid1", update.Lookup("q").Document().Lookup("guid").StringValue())
+	fields := update.Lookup("u").Document().Lookup("$set").Document()
+	require.Equal(t, "console-1", fields.Lookup("mpsinstance").StringValue())
+	require.True(t, fields.Lookup("connectionstatus").Boolean())
+}
+
+func TestDeviceRepo_SetConnectionInstanceMissingDevice(t *testing.T) {
+	t.Parallel()
+
+	db, md := newMockedDB(t)
+	md.AddResponses(updateResponse(0))
+
+	repo := mongo.NewDeviceRepo(db)
+
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "missing-device", "console-1"))
+}
+
+func TestDeviceRepo_ClearConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	commands := make(chan bson.Raw, 1)
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, started *event.CommandStartedEvent) {
+		if started.CommandName == "update" {
+			commands <- append(bson.Raw(nil), started.Command...)
+		}
+	}}
+	db, md := newMockedDB(t, monitor)
+	md.AddResponses(updateResponse(1))
+
+	repo := mongo.NewDeviceRepo(db)
+	require.NoError(t, repo.ClearConnectionInstance(context.Background(), "guid1", "console-1"))
+
+	updates, err := (<-commands).Lookup("updates").Array().Values()
+	require.NoError(t, err)
+	require.Len(t, updates, 1)
+	update := updates[0].Document()
+	filter := update.Lookup("q").Document()
+	require.Equal(t, "guid1", filter.Lookup("guid").StringValue())
+	require.Equal(t, "console-1", filter.Lookup("mpsinstance").StringValue())
+	fields := update.Lookup("u").Document().Lookup("$set").Document()
+	require.Equal(t, bson.TypeNull, fields.Lookup("mpsinstance").Type)
+	require.False(t, fields.Lookup("connectionstatus").Boolean())
+}
+
+func TestDeviceRepo_ClearInstanceStatus(t *testing.T) {
+	t.Parallel()
+
+	commands := make(chan bson.Raw, 1)
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, started *event.CommandStartedEvent) {
+		if started.CommandName == "update" {
+			commands <- append(bson.Raw(nil), started.Command...)
+		}
+	}}
+	db, md := newMockedDB(t, monitor)
+	md.AddResponses(updateResponse(2))
+
+	repo := mongo.NewDeviceRepo(db)
+	require.NoError(t, repo.ClearInstanceStatus(context.Background(), "console-1"))
+
+	updates, err := (<-commands).Lookup("updates").Array().Values()
+	require.NoError(t, err)
+	require.Len(t, updates, 1)
+	update := updates[0].Document()
+	require.Equal(t, "console-1", update.Lookup("q").Document().Lookup("mpsinstance").StringValue())
+	require.True(t, update.Lookup("multi").Boolean())
+	fields := update.Lookup("u").Document().Lookup("$set").Document()
+	require.Equal(t, bson.TypeNull, fields.Lookup("mpsinstance").Type)
+	require.False(t, fields.Lookup("connectionstatus").Boolean())
+}
+
+func TestDeviceRepo_ConnectionInstanceErrors(t *testing.T) {
+	t.Parallel()
+
+	db, md := newMockedDB(t)
+	repo := mongo.NewDeviceRepo(db)
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "bad guid", "console-1"))
+	require.Error(t, repo.ClearConnectionInstance(context.Background(), "bad guid", "console-1"))
+
+	md.AddResponses(commandErrorResponse(), commandErrorResponse(), commandErrorResponse())
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "guid1", "console-1"))
+	require.Error(t, repo.ClearConnectionInstance(context.Background(), "guid1", "console-1"))
+	require.Error(t, repo.ClearInstanceStatus(context.Background(), "console-1"))
 }
