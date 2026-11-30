@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -951,4 +952,178 @@ func TestReadEnv_EmptyJWTKeyIsNotRejected(t *testing.T) {
 	t.Parallel()
 
 	require.NoError(t, cleanenv.ReadEnv(defaultConfig()))
+}
+
+const mpsCertTestJWTKey = "test-jwt-key-for-mps-cert-testing"
+
+func writeMPSCertConfig(t *testing.T, body string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+	return path
+}
+
+func TestLoadConfig_MPSCertDefaults(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+
+	path := writeMPSCertConfig(t, "app:\n  name: console\n")
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, DefaultMPSCertKeySize, int(cfg.MPSCertKeySize))
+	assert.Equal(t, 4096, int(cfg.MPSCertKeySize))
+	assert.False(t, cfg.MPSCertReissueEnabled)
+}
+
+func TestLoadConfig_MPSCertFromFile(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+
+	path := writeMPSCertConfig(t, "app:\n  mps_cert_key_size: 3072\n  mps_cert_reissue_enabled: true\n")
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, 3072, int(cfg.MPSCertKeySize))
+	assert.True(t, cfg.MPSCertReissueEnabled)
+}
+
+func TestLoadConfig_MPSCertFromEnvironment(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+
+	path := writeMPSCertConfig(t, "app:\n  mps_cert_key_size: 3072\n  mps_cert_reissue_enabled: false\n")
+
+	t.Setenv("APP_MPS_CERT_KEY_SIZE", "2048")
+	t.Setenv("APP_MPS_CERT_REISSUE_ENABLED", "true")
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, 2048, int(cfg.MPSCertKeySize))
+	assert.True(t, cfg.MPSCertReissueEnabled)
+}
+
+func TestLoadConfig_MPSCertAllowedSizes(t *testing.T) {
+	for _, size := range []string{"2048", "3072", "4096"} {
+		t.Run(size, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+
+			path := writeMPSCertConfig(t, "app:\n  name: console\n")
+
+			t.Setenv("APP_MPS_CERT_KEY_SIZE", size)
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg))
+
+			assert.Equal(t, size, strconv.Itoa(int(cfg.MPSCertKeySize)))
+		})
+	}
+}
+
+func TestLoadConfig_MPSCertInvalidSizeFallsBackToDefault(t *testing.T) {
+	for _, size := range []string{"0", "-1", "1024", "2049", "5000", "8192"} {
+		t.Run("file "+size, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+
+			path := writeMPSCertConfig(t, "app:\n  mps_cert_key_size: "+size+"\n")
+
+			var logs bytes.Buffer
+
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg))
+
+			assert.Equal(t, DefaultMPSCertKeySize, int(cfg.MPSCertKeySize))
+			assert.Contains(t, logs.String(), "app.mps_cert_key_size "+size+" is not one of")
+		})
+
+		t.Run("environment "+size, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+
+			path := writeMPSCertConfig(t, "app:\n  name: console\n")
+
+			t.Setenv("APP_MPS_CERT_KEY_SIZE", size)
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg))
+
+			assert.Equal(t, DefaultMPSCertKeySize, int(cfg.MPSCertKeySize))
+		})
+	}
+}
+
+func TestIsAllowedMPSCertKeySize(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, IsAllowedMPSCertKeySize(2048))
+	assert.True(t, IsAllowedMPSCertKeySize(3072))
+	assert.True(t, IsAllowedMPSCertKeySize(4096))
+	assert.False(t, IsAllowedMPSCertKeySize(0))
+	assert.False(t, IsAllowedMPSCertKeySize(1024))
+	assert.False(t, IsAllowedMPSCertKeySize(8192))
+}
+
+func TestLoadConfig_MPSCertNonNumericSizeFallsBackToDefault(t *testing.T) {
+	for _, value := range []string{"abc", "4096bits", "4k"} {
+		t.Run("file "+value, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+
+			path := writeMPSCertConfig(t, "app:\n  mps_cert_key_size: "+value+"\n")
+
+			var logs bytes.Buffer
+
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg), "a non-numeric size must not stop startup")
+
+			assert.Equal(t, DefaultMPSCertKeySize, int(cfg.MPSCertKeySize))
+			assert.Contains(t, logs.String(), `app.mps_cert_key_size "`+value+`" is not a number; using 4096`)
+		})
+
+		t.Run("environment "+value, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+			t.Setenv("APP_MPS_CERT_KEY_SIZE", value)
+
+			path := writeMPSCertConfig(t, "app:\n  mps_cert_key_size: 3072\n")
+
+			var logs bytes.Buffer
+
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg), "a non-numeric size must not stop startup")
+
+			assert.Equal(t, DefaultMPSCertKeySize, int(cfg.MPSCertKeySize))
+			assert.Contains(t, logs.String(), "is not a number; using 4096")
+		})
+	}
+}
+
+func TestLoadConfig_MPSCertQuotedNumberIsAccepted(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+
+	path := writeMPSCertConfig(t, "app:\n  mps_cert_key_size: \"3072\"\n")
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, 3072, int(cfg.MPSCertKeySize))
+}
+
+func TestLoadConfig_MPSCertSizeThatIsNotAScalarFallsBackToDefault(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", mpsCertTestJWTKey)
+
+	path := writeMPSCertConfig(t, "app:\n  mps_cert_key_size: [4096]\n")
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, DefaultMPSCertKeySize, int(cfg.MPSCertKeySize))
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
@@ -133,12 +134,128 @@ func TestMainFunction(_ *testing.T) { //nolint:paralleltest // cannot have simul
 		return &x509.Certificate{}, &rsa.PrivateKey{}, nil
 	}
 
-	loadOrGenerateWebServerCertFunc = func(_ security.Storager, _ certificates.CertAndKeyType, _ bool, _, _, _ string, _ bool) (*x509.Certificate, *rsa.PrivateKey, error) {
+	loadOrGenerateWebServerCertFunc = func(_ security.Storager, _ certificates.CertAndKeyType, _ bool, _, _, _ string, _ certificates.LeafOptions) (*x509.Certificate, *rsa.PrivateKey, error) {
 		return &x509.Certificate{}, &rsa.PrivateKey{}, nil
 	}
 
 	// Call the main function
 	main()
+}
+
+// stubCertLoaders replaces the certificate loaders for one test and restores them afterwards.
+func stubCertLoaders(t *testing.T, root, leaf *x509.Certificate, rootErr, leafErr error, gotOpts *certificates.LeafOptions) {
+	t.Helper()
+
+	origRoot, origLeaf := loadOrGenerateRootCertFunc, loadOrGenerateWebServerCertFunc
+
+	t.Cleanup(func() { loadOrGenerateRootCertFunc, loadOrGenerateWebServerCertFunc = origRoot, origLeaf })
+
+	loadOrGenerateRootCertFunc = func(_ security.Storager, _ bool, _, _, _ string, _ bool) (*x509.Certificate, *rsa.PrivateKey, error) {
+		return root, &rsa.PrivateKey{}, rootErr
+	}
+
+	loadOrGenerateWebServerCertFunc = func(_ security.Storager, _ certificates.CertAndKeyType, _ bool, _, _, _ string, opts certificates.LeafOptions) (*x509.Certificate, *rsa.PrivateKey, error) {
+		if gotOpts != nil {
+			*gotOpts = opts
+		}
+
+		return leaf, &rsa.PrivateKey{}, leafErr
+	}
+}
+
+func rsaCert(t *testing.T, bits int) *x509.Certificate {
+	t.Helper()
+
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	require.NoError(t, err)
+
+	return &x509.Certificate{PublicKey: &key.PublicKey}
+}
+
+func TestSetupCIRACertificates_PassesKeySizeAndReissueSwitch(t *testing.T) { //nolint:paralleltest // swaps package-level loaders and the log output
+	tests := []struct {
+		name    string
+		size    int
+		reissue bool
+	}{
+		{"default reissue off", config.DefaultMPSCertKeySize, false},
+		{"3072 reissue on", 3072, true},
+		{"2048 reissue on", 2048, true},
+	}
+
+	for _, tc := range tests { //nolint:paralleltest // swaps package-level loaders and the log output
+		t.Run(tc.name, func(t *testing.T) {
+			var got certificates.LeafOptions
+
+			stubCertLoaders(t, &x509.Certificate{}, &x509.Certificate{}, nil, nil, &got)
+
+			cfg := &config.Config{App: config.App{CommonName: "console.local", MPSCertKeySize: config.CertKeySize(tc.size), MPSCertReissueEnabled: tc.reissue}}
+
+			require.NoError(t, setupCIRACertificates(cfg, nil))
+			assert.Equal(t, certificates.LeafOptions{KeySize: tc.size, ReissueEnabled: tc.reissue}, got)
+		})
+	}
+}
+
+func TestSetupCIRACertificates_LogsLeafAndRootKeySizes(t *testing.T) { //nolint:paralleltest // swaps package-level loaders and the log output
+	stubCertLoaders(t, rsaCert(t, 2048), rsaCert(t, 2048), nil, nil, nil)
+
+	var logs bytes.Buffer
+
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	require.NoError(t, setupCIRACertificates(&config.Config{App: config.App{MPSCertKeySize: 4096}}, nil))
+	assert.Contains(t, logs.String(), "CIRA certificate key sizes at startup: leaf=2048-bit, root=2048-bit")
+}
+
+func TestSetupCIRACertificates_LogsUnknownWhenTheSizeCannotBeRead(t *testing.T) { //nolint:paralleltest // swaps package-level loaders and the log output
+	stubCertLoaders(t, &x509.Certificate{}, &x509.Certificate{}, nil, nil, nil)
+
+	var logs bytes.Buffer
+
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	require.NoError(t, setupCIRACertificates(&config.Config{}, nil))
+	assert.Contains(t, logs.String(), "leaf=unknown, root=unknown")
+}
+
+func TestSetupCIRACertificates_StopsOnLoaderErrors(t *testing.T) { //nolint:paralleltest // swaps package-level loaders
+	boom := errors.New("stored certificate unusable")
+
+	t.Run("root", func(t *testing.T) { //nolint:paralleltest // swaps package-level loaders
+		stubCertLoaders(t, nil, nil, boom, nil, nil)
+
+		err := setupCIRACertificates(&config.Config{}, nil)
+		require.ErrorIs(t, err, boom)
+		assert.Contains(t, err.Error(), "root certificate")
+	})
+
+	t.Run("leaf", func(t *testing.T) { //nolint:paralleltest // swaps package-level loaders
+		stubCertLoaders(t, &x509.Certificate{}, nil, nil, boom, nil)
+
+		err := setupCIRACertificates(&config.Config{}, nil)
+		require.ErrorIs(t, err, boom)
+		assert.Contains(t, err.Error(), "web server certificate")
+	})
+}
+
+func TestSetupCIRACertificates_SkippedWhenCIRAIsDisabled(t *testing.T) { //nolint:paralleltest // swaps package-level loaders
+	called := false
+
+	origRoot := loadOrGenerateRootCertFunc
+
+	t.Cleanup(func() { loadOrGenerateRootCertFunc = origRoot })
+
+	loadOrGenerateRootCertFunc = func(_ security.Storager, _ bool, _, _, _ string, _ bool) (*x509.Certificate, *rsa.PrivateKey, error) {
+		called = true
+
+		return nil, nil, nil
+	}
+
+	require.NoError(t, setupCIRACertificates(&config.Config{App: config.App{DisableCIRA: true}}, nil))
+	assert.False(t, called)
 }
 
 // TestGenerateRandomPassword tests the password generation function.
@@ -775,4 +892,18 @@ func TestHandleAdminCredentials_ConfigBackendDoesNotUseKeyring(t *testing.T) {
 	assert.Zero(t, callCount)
 	assert.Equal(t, "config-user", cfg.AdminUsername)
 	assert.Equal(t, "config-password", cfg.AdminPassword)
+}
+
+func TestCIRASecretStoreError(t *testing.T) {
+	t.Parallel()
+
+	initErr := errors.New("invalid secret store address")
+	enabled := &config.Config{App: config.App{DisableCIRA: false}}
+
+	require.ErrorIs(t, ciraSecretStoreError(enabled, initErr), initErr, "a configured store that fails to initialize stops CIRA")
+
+	assert.NoError(t, ciraSecretStoreError(enabled, nil))
+	assert.NoError(t, ciraSecretStoreError(enabled, ErrSecretStoreAddressNotConfigured), "no store configured is allowed")
+	assert.NoError(t, ciraSecretStoreError(enabled, ErrSecretStoreTokenNotConfigured), "no token configured is allowed")
+	assert.NoError(t, ciraSecretStoreError(&config.Config{App: config.App{DisableCIRA: true}}, initErr), "CIRA off needs no store")
 }
