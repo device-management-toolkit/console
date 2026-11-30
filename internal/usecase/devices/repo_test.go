@@ -978,8 +978,8 @@ func TestUpdatePartial(t *testing.T) {
 			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
 			Return(existing, nil)
 		repo.EXPECT().
-			Update(context.Background(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, actualEntity *entity.Device) (bool, error) {
+			UpdateFields(context.Background(), gomock.Any(), fields).
+			DoAndReturn(func(_ context.Context, actualEntity *entity.Device, _ map[string]bool) (bool, error) {
 				require.NotNil(t, actualEntity)
 				require.JSONEq(t, expectedDeviceInfoJSON, actualEntity.DeviceInfo)
 
@@ -1080,8 +1080,8 @@ func TestUpdatePreservesFirstDiscovered(t *testing.T) {
 		GetByID(context.Background(), "device-guid-123", "tenant-id-456").
 		Return(existing, nil)
 	repo.EXPECT().
-		Update(context.Background(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, actualEntity *entity.Device) (bool, error) {
+		UpdateFields(context.Background(), gomock.Any(), fields).
+		DoAndReturn(func(_ context.Context, actualEntity *entity.Device, _ map[string]bool) (bool, error) {
 			var info dto.DeviceInfo
 			require.NoError(t, json.Unmarshal([]byte(actualEntity.DeviceInfo), &info))
 
@@ -1143,8 +1143,8 @@ func TestUpdatePreservesFirstDiscoveredWholesale(t *testing.T) {
 		GetByID(context.Background(), "device-guid-123", "tenant-id-456").
 		Return(existing, nil)
 	repo.EXPECT().
-		Update(context.Background(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, actualEntity *entity.Device) (bool, error) {
+		UpdateFields(context.Background(), gomock.Any(), fields).
+		DoAndReturn(func(_ context.Context, actualEntity *entity.Device, _ map[string]bool) (bool, error) {
 			var info dto.DeviceInfo
 			require.NoError(t, json.Unmarshal([]byte(actualEntity.DeviceInfo), &info))
 
@@ -1333,8 +1333,8 @@ func TestUpdateWithCredentialsManagesDiscoveredDevice(t *testing.T) {
 
 			repo.EXPECT().GetByID(context.Background(), "device-guid-123", "tenant-id-456").Return(existing, nil).Times(2)
 			repo.EXPECT().
-				Update(context.Background(), gomock.Any()).
-				DoAndReturn(func(_ context.Context, actual *entity.Device) (bool, error) {
+				UpdateFields(context.Background(), gomock.Any(), tc.fields).
+				DoAndReturn(func(_ context.Context, actual *entity.Device, _ map[string]bool) (bool, error) {
 					var info dto.DeviceInfo
 					require.NoError(t, json.Unmarshal([]byte(actual.DeviceInfo), &info))
 					require.NotNil(t, info.Discovered)
@@ -1353,4 +1353,54 @@ func TestUpdateWithCredentialsManagesDiscoveredDevice(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestSetConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo, _ := devicesTest(t)
+	repo.EXPECT().SetConnectionInstance(context.Background(), "device-guid-123", "console-1").Return(nil)
+
+	require.NoError(t, useCase.SetConnectionInstance(context.Background(), "DEVICE-GUID-123", "console-1"))
+}
+
+func TestClearConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo, _ := devicesTest(t)
+	repo.EXPECT().ClearConnectionInstance(context.Background(), "device-guid-123", "console-1").Return(nil)
+
+	require.NoError(t, useCase.ClearConnectionInstance(context.Background(), "DEVICE-GUID-123", "console-1"))
+}
+
+func TestClearInstanceStatus(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo, _ := devicesTest(t)
+	repo.EXPECT().ClearInstanceStatus(context.Background(), "console-1").Return(nil)
+
+	require.NoError(t, useCase.ClearInstanceStatus(context.Background(), "console-1"))
+}
+
+func TestConnectionInstanceRepositoryErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("set ownership", func(t *testing.T) {
+		t.Parallel()
+		useCase, repo, _ := devicesTest(t)
+		repo.EXPECT().SetConnectionInstance(gomock.Any(), "device-guid-123", "console-1").Return(devices.ErrDatabase)
+		require.Error(t, useCase.SetConnectionInstance(context.Background(), "DEVICE-GUID-123", "console-1"))
+	})
+	t.Run("clear ownership", func(t *testing.T) {
+		t.Parallel()
+		useCase, repo, _ := devicesTest(t)
+		repo.EXPECT().ClearConnectionInstance(gomock.Any(), "device-guid-123", "console-1").Return(devices.ErrDatabase)
+		require.Error(t, useCase.ClearConnectionInstance(context.Background(), "DEVICE-GUID-123", "console-1"))
+	})
+	t.Run("clear instance", func(t *testing.T) {
+		t.Parallel()
+		useCase, repo, _ := devicesTest(t)
+		repo.EXPECT().ClearInstanceStatus(gomock.Any(), "console-1").Return(devices.ErrDatabase)
+		require.Error(t, useCase.ClearInstanceStatus(context.Background(), "console-1"))
+	})
 }

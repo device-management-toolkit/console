@@ -45,6 +45,7 @@ type (
 		GetByTags(ctx context.Context, tags []string, method string, limit, offset int, tenantID string) ([]entity.Device, error)
 		Delete(ctx context.Context, guid, tenantID string) (bool, error)
 		Update(ctx context.Context, d *entity.Device) (bool, error)
+		UpdateFields(ctx context.Context, d *entity.Device, fields map[string]bool) (bool, error)
 		Insert(ctx context.Context, d *entity.Device) (string, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]entity.Device, error)
 		// GetActivated returns every managed device: anything not left in Discovered,
@@ -53,6 +54,9 @@ type (
 		GetDiscovered(ctx context.Context, top, skip int, tenantID string) ([]entity.Device, error)
 		GetDeviceStateCounts(ctx context.Context, tenantID string) (activated, discovered int, err error)
 		UpdateConnectionStatus(ctx context.Context, guid string, status bool) error
+		SetConnectionInstance(ctx context.Context, guid, instanceName string) error
+		ClearConnectionInstance(ctx context.Context, guid, instanceName string) error
+		ClearInstanceStatus(ctx context.Context, instanceName string) error
 		UpdateLastSeen(ctx context.Context, guid string) error
 	}
 	Feature interface {
@@ -64,6 +68,9 @@ type (
 		// authenticate by GUID and cannot present a tenant.
 		GetByGUID(ctx context.Context, guid string, includeSecrets bool) (*dto.Device, error)
 		UpdateConnectionStatus(ctx context.Context, guid string, status bool) error
+		SetConnectionInstance(ctx context.Context, guid, instanceName string) error
+		ClearConnectionInstance(ctx context.Context, guid, instanceName string) error
+		ClearInstanceStatus(ctx context.Context, instanceName string) error
 		UpdateLastSeen(ctx context.Context, guid string) error
 		GetDistinctTags(ctx context.Context, tenantID string) ([]string, error)
 		GetByTags(ctx context.Context, tags, method string, limit, offset int, tenantID string) ([]dto.Device, error)

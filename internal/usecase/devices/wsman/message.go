@@ -119,7 +119,10 @@ func NewGoWSMANMessages(log logger.Interface, safeRequirements security.Cryptor)
 }
 
 func (g GoWSMANMessages) DestroyWsmanClient(device dto.Device) {
-	entry := GetConnectionEntry(device.GUID)
+	destroyWsmanClientEntry(device.GUID, GetConnectionEntry(device.GUID))
+}
+
+func destroyWsmanClientEntry(guid string, entry *ConnectionEntry) {
 	if entry == nil {
 		return
 	}
@@ -132,7 +135,7 @@ func (g GoWSMANMessages) DestroyWsmanClient(device dto.Device) {
 	}
 
 	entry.Timer.Stop()
-	RemoveConnection(device.GUID)
+	RemoveConnectionIfCurrent(guid, entry)
 }
 
 func (g GoWSMANMessages) Worker() {
@@ -251,15 +254,11 @@ func (g GoWSMANMessages) setupWsmanClientInternal(device entity.Device, isRedire
 		clientParams.PinnedCert = *device.CertHash
 	}
 
-	timer := time.AfterFunc(expireAfter, func() {
-		RemoveConnection(device.GUID)
-	})
-
 	if entry := GetConnectionEntry(device.GUID); entry != nil {
 		if !entry.IsCIRA && entry.WsmanMessages.Client.IsAuthenticated() {
-			entry.Timer.Stop() // Stop the previous timer
+			entry.Timer.Stop()
 			entry.Timer = time.AfterFunc(expireAfter, func() {
-				RemoveConnection(device.GUID)
+				RemoveConnectionIfCurrent(device.GUID, entry)
 			})
 
 			return entry, nil
@@ -280,17 +279,16 @@ func (g GoWSMANMessages) setupWsmanClientInternal(device entity.Device, isRedire
 		g.log.Debug("WSMAN_SETUP: cached connection not authenticated yet, deferring the wait to the caller for guid " + device.GUID)
 
 		return entry, func(ctx context.Context) (*ConnectionEntry, error) {
-			return waitForAuthentication(ctx, device.GUID, entry, pending, clientParams, timer)
+			return waitForAuthentication(ctx, device.GUID, entry, pending, clientParams)
 		}
 	}
 
 	wsmanMsgs := wsman.NewMessages(clientParams)
+	newEntry := &ConnectionEntry{WsmanMessages: wsmanMsgs}
+	newEntry.Timer = time.AfterFunc(expireAfter, func() {
+		RemoveConnectionIfCurrent(device.GUID, newEntry)
+	})
 
-	newEntry := &ConnectionEntry{
-		WsmanMessages: wsmanMsgs,
-		Timer:         timer,
-	}
-	newEntry.WsmanMessages.Client.IsAuthenticated()
 	SetConnectionEntry(device.GUID, newEntry)
 
 	return newEntry, nil
@@ -300,9 +298,8 @@ func (g GoWSMANMessages) setupWsmanClientInternal(device entity.Device, isRedire
 // handshake, falling back to a fresh client if it never does. It runs on the
 // caller's goroutine rather than inside the queued closure, so a device that is
 // slow to authenticate no longer delays every other device's setup (#1247).
-func waitForAuthentication(ctx context.Context, guid string, entry *ConnectionEntry, pending client.WSMan, clientParams client.Parameters, timer *time.Timer) (*ConnectionEntry, error) {
+func waitForAuthentication(ctx context.Context, guid string, entry *ConnectionEntry, pending client.WSMan, clientParams client.Parameters) (*ConnectionEntry, error) {
 	ticker := time.NewTicker(waitForAuthTickTime)
-
 	defer ticker.Stop()
 
 	timeout := time.After(waitForAuth)
@@ -311,33 +308,43 @@ func waitForAuthentication(ctx context.Context, guid string, entry *ConnectionEn
 		select {
 		case <-ticker.C:
 			if pending.IsAuthenticated() {
-				// The cached entry keeps its own expiry timer; ours is surplus.
-				timer.Stop()
-
 				return entry, nil
 			}
 		case <-timeout:
-			newEntry := &ConnectionEntry{
-				WsmanMessages: wsman.NewMessages(clientParams),
-				Timer:         timer,
-			}
-
-			cached := replaceConnectionEntry(guid, entry, newEntry)
-			if cached != newEntry {
-				// Another waiter replaced the entry first; drop ours so its
-				// expiry timer cannot evict the entry that is now cached.
-				timer.Stop()
-			}
-
-			return cached, nil
+			return waitForAuthenticationTimeout(guid, entry, clientParams)
 		case <-ctx.Done():
-			// Nothing takes ownership of the timer on this path; left armed it
-			// would evict whatever is cached for the device 90s from now.
-			timer.Stop()
-
 			return nil, ErrCancelled.Wrap("SetupWsmanClient", "ctx.Done", ctx.Err())
 		}
 	}
+}
+
+func waitForAuthenticationTimeout(guid string, entry *ConnectionEntry, clientParams client.Parameters) (*ConnectionEntry, error) {
+	newEntry := &ConnectionEntry{WsmanMessages: wsman.NewMessages(clientParams)}
+	newEntry.Timer = time.AfterFunc(expireAfter, func() {
+		RemoveConnectionIfCurrent(guid, newEntry)
+	})
+
+	cached := replaceConnectionEntry(guid, entry, newEntry)
+	if cached != newEntry && newEntry.Timer != nil {
+		newEntry.Timer.Stop()
+	}
+
+	return cached, nil
+}
+
+// RemoveConnectionIfCurrent removes guid only if it still points to currentEntry.
+func RemoveConnectionIfCurrent(guid string, currentEntry *ConnectionEntry) bool {
+	connectionsMu.Lock()
+	defer connectionsMu.Unlock()
+
+	entry, ok := connections[guid]
+	if !ok || entry != currentEntry {
+		return false
+	}
+
+	delete(connections, guid)
+
+	return true
 }
 
 // RemoveConnection safely deletes a connection entry from the global map.
@@ -1996,7 +2003,8 @@ func (c *ConnectionEntry) GetCertificates() (Certificates, error) {
 	}
 
 	certificates := Certificates{
-		ConcreteDependencyResponse:   concreteDepResponse.Body.PullResponse,
+		ConcreteDependencyResponse: concreteDepResponse.Body.PullResponse,
+
 		PublicKeyCertificateResponse: pubKeyCertResponse.Body.RefinedPullResponse,
 		PublicPrivateKeyPairResponse: pubPrivKeyPairResponse.Body.RefinedPullResponse,
 		CIMCredentialContextResponse: cimCredContextResponse.Body.PullResponse,

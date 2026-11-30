@@ -8,7 +8,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net"
+	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/apf"
@@ -21,17 +25,27 @@ import (
 )
 
 const (
-	maxIdleTime          = 300 * time.Second
-	port                 = "4433"
-	readBufferSize       = 4096
-	weakCipherSuiteCount = 3
-	keepAliveInterval    = 30
-	keepAliveTimeout     = 90
-	apfSessionTimeout    = 3 * time.Second
+	maxIdleTime           = 300 * time.Second
+	port                  = "4433"
+	readBufferSize        = 4096
+	weakCipherSuiteCount  = 3
+	keepAliveInterval     = 30
+	keepAliveTimeout      = 90
+	apfSessionTimeout     = 3 * time.Second
+	ownershipWriteTimeout = 5 * time.Second
 )
 
 // ErrChannelOpenFailed is returned when an APF channel open request fails.
 var ErrChannelOpenFailed = errors.New("channel open failed")
+
+var ownershipLocks [64]sync.Mutex
+
+func ownershipLock(deviceID string) *sync.Mutex {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(deviceID))
+
+	return &ownershipLocks[hash.Sum32()%uint32(len(ownershipLocks))]
+}
 
 type Server struct {
 	certificates tls.Certificate
@@ -39,12 +53,24 @@ type Server struct {
 	listener     net.Listener
 	devices      devices.Feature
 	log          logger.Interface
+	instanceName string
+	mu           sync.RWMutex
+	shuttingDown bool
 }
 
-func NewServer(certFile, keyFile string, d devices.Feature, l logger.Interface) (*Server, error) {
+func NewServer(certFile, keyFile, instanceName string, d devices.Feature, l logger.Interface) (*Server, error) {
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
 		return nil, err
+	}
+
+	if strings.TrimSpace(instanceName) == "" {
+		hostname, err := os.Hostname()
+		if err == nil && strings.TrimSpace(hostname) != "" {
+			instanceName = hostname
+		} else {
+			instanceName = "console"
+		}
 	}
 
 	s := &Server{
@@ -52,6 +78,7 @@ func NewServer(certFile, keyFile string, d devices.Feature, l logger.Interface) 
 		notify:       make(chan error, 1),
 		devices:      d,
 		log:          l,
+		instanceName: instanceName,
 	}
 
 	s.start()
@@ -99,7 +126,17 @@ func (s *Server) ListenAndServe() error {
 		return err
 	}
 
+	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+
+		_ = listener.Close()
+
+		return net.ErrClosed
+	}
+
 	s.listener = listener
+	s.mu.Unlock()
 
 	s.log.Info("CIRA server running on port %s", port)
 
@@ -121,6 +158,8 @@ type connectionContext struct {
 	session       *apf.Session
 	authenticated bool
 	device        *wsman.ConnectionEntry
+	instanceName  string
+	server        *Server
 	devices       devices.Feature
 	log           logger.Interface
 }
@@ -138,10 +177,12 @@ func (s *Server) handleConnection(conn net.Conn) {
 	s.log.Debug("New TLS connection from %s", conn.RemoteAddr())
 
 	ctx := &connectionContext{
-		conn:    conn,
-		tlsConn: tlsConn,
-		handler: NewAPFHandler(s.devices, s.log),
-		devices: s.devices,
+		conn:         conn,
+		tlsConn:      tlsConn,
+		handler:      NewAPFHandler(s.devices, s.log),
+		devices:      s.devices,
+		instanceName: s.instanceName,
+		server:       s,
 		session: &apf.Session{
 			Timer: time.NewTimer(apfSessionTimeout),
 		},
@@ -154,25 +195,68 @@ func (s *Server) handleConnection(conn net.Conn) {
 	s.processConnection(ctx)
 }
 
+func (ctx *connectionContext) resolveInstanceName() string {
+	if strings.TrimSpace(ctx.instanceName) != "" {
+		return ctx.instanceName
+	}
+
+	hostname, err := os.Hostname()
+	if err == nil && strings.TrimSpace(hostname) != "" {
+		return hostname
+	}
+
+	return "console"
+}
+
 func (ctx *connectionContext) cleanup() {
 	deviceID := ctx.handler.DeviceID()
 	if ctx.authenticated && deviceID != "" {
-		if err := ctx.devices.UpdateConnectionStatus(context.Background(), deviceID, false); err != nil {
-			ctx.log.Error("Failed to update disconnection status for device %s: %v", deviceID, err)
-		}
-
-		wsman.RemoveConnection(deviceID)
+		ctx.clearOwnership(deviceID)
 	}
 
-	// Stop and clean up the session timer
-	if ctx.session != nil && ctx.session.Timer != nil {
-		if !ctx.session.Timer.Stop() {
-			// Drain the channel if the timer fired
-			select {
-			case <-ctx.session.Timer.C:
-			default:
-			}
-		}
+	ctx.stopSessionTimer()
+}
+
+func (ctx *connectionContext) clearOwnership(deviceID string) {
+	lock := ownershipLock(deviceID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	current := wsman.GetConnectionEntry(deviceID)
+	if ctx.device != nil && current != nil && current != ctx.device {
+		return
+	}
+
+	instanceName := ctx.resolveInstanceName()
+
+	ownershipCtx, cancel := ownershipContext()
+	if err := ctx.devices.ClearConnectionInstance(ownershipCtx, deviceID, instanceName); err != nil {
+		ctx.log.Error("Failed to clear device ownership for device %s: %v", deviceID, err)
+	}
+
+	cancel()
+
+	if ctx.device == nil {
+		wsman.RemoveConnection(deviceID)
+
+		return
+	}
+
+	wsman.RemoveConnectionIfCurrent(deviceID, ctx.device)
+}
+
+func (ctx *connectionContext) stopSessionTimer() {
+	if ctx.session == nil || ctx.session.Timer == nil {
+		return
+	}
+
+	if ctx.session.Timer.Stop() {
+		return
+	}
+
+	select {
+	case <-ctx.session.Timer.C:
+	default:
 	}
 }
 
@@ -274,9 +358,7 @@ func (ctx *connectionContext) handleAuthFlow(messageType byte, response bytes.Bu
 
 	responseBytes := response.Bytes()
 	if len(responseBytes) > 0 && responseBytes[0] == apf.APF_USERAUTH_SUCCESS {
-		ctx.registerDevice()
-
-		return true
+		return ctx.registerDevice()
 	}
 
 	// Authentication failed - send response and close connection
@@ -287,9 +369,33 @@ func (ctx *connectionContext) handleAuthFlow(messageType byte, response bytes.Bu
 	return false
 }
 
-func (ctx *connectionContext) registerDevice() {
-	ctx.authenticated = true
+func (ctx *connectionContext) registerDevice() bool {
 	deviceID := ctx.handler.DeviceID()
+	lock := ownershipLock(deviceID)
+	lock.Lock()
+	defer lock.Unlock()
+
+	if ctx.server != nil {
+		ctx.server.mu.RLock()
+		defer ctx.server.mu.RUnlock()
+
+		if ctx.server.shuttingDown {
+			return false
+		}
+	}
+
+	ownershipCtx, cancel := ownershipContext()
+	if err := ctx.devices.SetConnectionInstance(ownershipCtx, deviceID, ctx.resolveInstanceName()); err != nil {
+		ctx.log.Error("Failed to update device ownership for device %s: %v", deviceID, err)
+
+		cancel()
+
+		return false
+	}
+
+	cancel()
+
+	ctx.authenticated = true
 
 	ctx.device = &wsman.ConnectionEntry{
 		IsCIRA:        true,
@@ -300,11 +406,9 @@ func (ctx *connectionContext) registerDevice() {
 
 	wsman.SetConnectionEntry(deviceID, ctx.device)
 
-	if err := ctx.devices.UpdateConnectionStatus(context.Background(), deviceID, true); err != nil {
-		ctx.log.Error("Failed to update connection status for device %s: %v", deviceID, err)
-	}
-
 	ctx.log.Info("Device authenticated and registered", "device_id", deviceID)
+
+	return true
 }
 
 func (ctx *connectionContext) writeResponse(response bytes.Buffer) error {
@@ -495,9 +599,36 @@ func (ctx *connectionContext) handleChannelClose(data []byte) bool {
 
 // Shutdown gracefully shuts down the CIRA server.
 func (s *Server) Shutdown() error {
-	if s.listener != nil {
-		return s.listener.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.shuttingDown {
+		return nil
 	}
 
-	return nil
+	s.shuttingDown = true
+
+	var listenerErr error
+	if s.listener != nil {
+		listenerErr = s.listener.Close()
+	}
+
+	if s.listener != nil && s.instanceName != "" {
+		ownershipCtx, cancel := ownershipContext()
+		if err := s.devices.ClearInstanceStatus(ownershipCtx, s.instanceName); err != nil {
+			s.log.Error("Failed to clear Console instance ownership: %v", err)
+
+			cancel()
+
+			return errors.Join(listenerErr, err)
+		}
+
+		cancel()
+	}
+
+	return listenerErr
+}
+
+func ownershipContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), ownershipWriteTimeout)
 }
