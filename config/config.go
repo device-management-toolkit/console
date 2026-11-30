@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ilyakaznacheev/cleanenv"
@@ -23,16 +25,25 @@ var ConsoleConfig *Config
 // TrayMode indicates whether to run with system tray UI.
 var TrayMode bool
 
+// Validation errors for configuration.
 var (
+	ErrSecretsAddrInsecure             = errors.New("SECRETS_ADDR must use HTTPS for non-localhost addresses")
+	ErrSecretsAddrInvalid              = errors.New("invalid SECRETS_ADDR")
+	ErrSecretsAddrMissingScheme        = errors.New("SECRETS_ADDR missing scheme (use https:// for remote hosts or http:// for localhost)")
+	ErrSecretsAddrNoHost               = errors.New("SECRETS_ADDR contains no host")
 	ErrJWTExpirationInvalid            = errors.New("config: auth.jwtExpiration must be at least 1 minute (e.g. 24h) — very short expirations render tokens unusable")
 	ErrRedirectionJWTExpirationInvalid = errors.New("config: auth.redirectionJWTExpiration must be at least 1 minute (e.g. 5m) — very short expirations render redirection tokens unusable")
 	ErrAllowedOriginsEmpty             = errors.New("config: http.allowed_origins must list at least one origin (e.g. https://localhost:8181) — an empty list disables CORS outright and aborts startup")
 	ErrMaxTokenTTLInvalid              = errors.New("config: package.max_token_ttl must be at least 1 minute (e.g. 24h), or 0 to use the default")
 	ErrLocalDirRequired                = errors.New("config: package.local_dir is required when package.disable_fetch is true — set RPC_LOCAL_DIR or local_dir in config.yml")
 	ErrJWTKeyMissing                   = errors.New("config: auth.jwtKey is required — set AUTH_JWT_KEY environment variable or jwtKey in config.yml to a strong secret")
+	ErrAuthSecretBackendInvalid        = errors.New("config: auth.secretBackend must be config or keyring")
 )
 
-const defaultHost = "localhost"
+const (
+	defaultHost         = "localhost"
+	secretBackendConfig = "config"
+)
 
 // DefaultSessionCookieName names the HttpOnly cookie holding the session JWT.
 const DefaultSessionCookieName = "console_session"
@@ -96,9 +107,10 @@ type (
 
 	// Secrets -.
 	Secrets struct {
-		Address string `yaml:"address" env:"SECRETS_ADDR"`
-		Token   string `yaml:"token" env:"SECRETS_TOKEN"`
-		Path    string `yaml:"path" env:"SECRETS_PATH"`
+		Address      string `yaml:"address" env:"SECRETS_ADDR"`
+		Token        string `yaml:"token" env:"SECRETS_TOKEN"`
+		Path         string `yaml:"path" env:"SECRETS_PATH"`
+		RequireHTTPS bool   `yaml:"require_https" env:"SECRETS_REQUIRE_HTTPS"`
 	}
 
 	// DB -.
@@ -126,8 +138,9 @@ type (
 	// unaffected.
 	Auth struct {
 		Disabled                 bool          `yaml:"disabled" env:"AUTH_DISABLED"`
-		AdminUsername            string        `yaml:"adminUsername" env:"AUTH_ADMIN_USERNAME"`
-		AdminPassword            string        `yaml:"adminPassword" env:"AUTH_ADMIN_PASSWORD"`
+		AdminUsername            string        `yaml:"adminUsername" env:"-"`
+		AdminPassword            string        `yaml:"adminPassword" env:"-"`
+		SecretBackend            string        `yaml:"secretBackend" env:"AUTH_SECRET_BACKEND"`
 		JWTKey                   string        `yaml:"jwtKey" env:"AUTH_JWT_KEY"`
 		JWTExpiration            time.Duration `yaml:"jwtExpiration" env:"AUTH_JWT_EXPIRATION"`
 		RedirectionJWTExpiration time.Duration `yaml:"redirectionJWTExpiration" env:"AUTH_REDIRECTION_JWT_EXPIRATION"`
@@ -247,9 +260,10 @@ func defaultConfig() *Config {
 			Level: "info",
 		},
 		Secrets: Secrets{
-			Address: "http://localhost:8200",
-			Token:   "",
-			Path:    "secret/data/console",
+			Address:      "http://localhost:8200",
+			Token:        "",
+			Path:         "secret/data/console",
+			RequireHTTPS: false,
 		},
 		DB: DB{
 			Provider: "sqlite",
@@ -264,6 +278,7 @@ func defaultConfig() *Config {
 		Auth: Auth{
 			AdminUsername:            "standalone",
 			AdminPassword:            "", // Generated and stored in config on first run if not provided
+			SecretBackend:            secretBackendConfig,
 			JWTKey:                   "",
 			JWTExpiration:            24 * time.Hour,
 			RedirectionJWTExpiration: 5 * time.Minute,
@@ -492,6 +507,19 @@ func loadConfig(configPath string, cfg *Config) error {
 		return err
 	}
 
+	if strings.TrimSpace(cfg.ClientID) == "" && cfg.SecretBackend == secretBackendConfig {
+		if value, ok := os.LookupEnv("AUTH_ADMIN_USERNAME"); ok {
+			cfg.AdminUsername = value
+		}
+
+		if value, ok := os.LookupEnv("AUTH_ADMIN_PASSWORD"); ok {
+			cfg.AdminPassword = value
+		}
+	} else {
+		cfg.AdminUsername = ""
+		cfg.AdminPassword = ""
+	}
+
 	if err := ensureJWTKey(configPath, cfg); err != nil {
 		return err
 	}
@@ -503,6 +531,10 @@ func loadConfig(configPath string, cfg *Config) error {
 // It returns an error for any setting that would cause a runtime failure or
 // deny all service to legitimate users (e.g. zero/negative JWT expiration).
 func (c *Config) validate() error {
+	if err := c.validateAuthBackend(); err != nil {
+		return err
+	}
+
 	if c.JWTExpiration < time.Minute {
 		return ErrJWTExpirationInvalid
 	}
@@ -527,6 +559,20 @@ func (c *Config) validate() error {
 	// opaque "conflict settings: all origins disabled" on an empty list.
 	if len(c.AllowedOrigins) == 0 {
 		return ErrAllowedOriginsEmpty
+	}
+
+	if c.Address != "" && c.Token != "" {
+		if err := c.validateSecretsAddr(); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) validateAuthBackend() error {
+	if strings.TrimSpace(c.ClientID) == "" && c.SecretBackend != secretBackendConfig && c.SecretBackend != "keyring" {
+		return ErrAuthSecretBackendInvalid
 	}
 
 	return nil
@@ -584,6 +630,42 @@ func NewConfig() (*Config, error) {
 	return ConsoleConfig, nil
 }
 
+// validateSecretsAddr validates the Vault address and warns about remote HTTP.
+func (c *Config) validateSecretsAddr() error {
+	addr := c.Address
+
+	schemeDelimiter := strings.Index(addr, "://")
+	if schemeDelimiter < 0 || strings.IndexAny(addr, "/?#") < schemeDelimiter {
+		return fmt.Errorf("%w: %q", ErrSecretsAddrMissingScheme, addr)
+	}
+
+	parsed, err := url.Parse(addr)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSecretsAddrInvalid, err)
+	}
+
+	// Check for valid scheme (must be http or https)
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("%w: unsupported scheme %q in %q", ErrSecretsAddrInvalid, parsed.Scheme, addr)
+	}
+
+	// Check host is present before checking HTTPS requirement
+	hostname := parsed.Hostname()
+	if hostname == "" {
+		return fmt.Errorf("%w: %q", ErrSecretsAddrNoHost, addr)
+	}
+
+	if parsed.Scheme == "http" && !isLocalhost(hostname) {
+		if c.RequireHTTPS {
+			return fmt.Errorf("%w: %q", ErrSecretsAddrInsecure, addr)
+		}
+
+		log.Print("WARNING: SECRETS_ADDR uses HTTP for a non-localhost Vault; traffic including the Vault token is unencrypted. Set SECRETS_REQUIRE_HTTPS=true to enforce HTTPS.")
+	}
+
+	return nil
+}
+
 // Sentinel errors for port validation.
 var (
 	ErrPortNotNumeric = errors.New("HTTP port (HTTP_PORT) must be a decimal integer")
@@ -602,6 +684,18 @@ func validatePort(port string) error {
 	}
 
 	return nil
+}
+
+func isLocalhost(host string) bool {
+	if strings.EqualFold(strings.TrimSuffix(host, "."), defaultHost) {
+		return true
+	}
+
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+
+	return false
 }
 
 func validateAndSetEncryptionKey(encryptionKey string) error {
