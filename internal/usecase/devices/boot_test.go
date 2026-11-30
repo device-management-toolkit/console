@@ -532,33 +532,36 @@ func TestSetRemoteEraseOptions(t *testing.T) {
 	}
 }
 
-func TestSetRemoteEraseOptionsCredentialsRequireSSDErase(t *testing.T) {
+func TestSetRemoteEraseOptionsIgnoresCredentialsWithoutSSDErase(t *testing.T) {
 	t.Parallel()
+
+	oversized := strings.Repeat("p", 65)
 
 	for _, tc := range []struct {
 		name string
 		req  dto.RemoteEraseRequest
+		mask int
 	}{
-		{"TPM only with password", dto.RemoteEraseRequest{TPMClear: true, SSDPassword: "password"}},
-		{"TPM only with PSID", dto.RemoteEraseRequest{TPMClear: true, PSID: "drive-psid"}},
-		{"CSME only with password", dto.RemoteEraseRequest{UnconfigureCSME: true, SSDPassword: "password"}},
-		{"CSME only with PSID", dto.RemoteEraseRequest{UnconfigureCSME: true, PSID: "drive-psid"}},
-		{"BIOS only with password", dto.RemoteEraseRequest{RestoreBIOSToEOM: true, SSDPassword: "password"}},
-		{"BIOS only with credentials", dto.RemoteEraseRequest{RestoreBIOSToEOM: true, SSDPassword: "password", PSID: "drive-psid"}},
-		{"no targets with password", dto.RemoteEraseRequest{SSDPassword: "password"}},
-		{"no targets with credentials", dto.RemoteEraseRequest{SSDPassword: "password", PSID: "drive-psid"}},
+		{"TPM only with password", dto.RemoteEraseRequest{TPMClear: true, SSDPassword: "password"}, 0x40},
+		{"TPM only with PSID", dto.RemoteEraseRequest{TPMClear: true, PSID: "drive-psid"}, 0x40},
+		{"CSME only with credentials", dto.RemoteEraseRequest{UnconfigureCSME: true, SSDPassword: "password", PSID: "drive-psid"}, 0x10000},
+		{"BIOS only with oversized credentials", dto.RemoteEraseRequest{RestoreBIOSToEOM: true, SSDPassword: oversized, PSID: oversized}, 0x4000000},
 	} {
 		tc := tc
 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			useCase, _, _, _ := initInfoTest(t)
-			err := useCase.SetRemoteEraseOptions(context.Background(), "device-guid", "tenant-id", tc.req)
-			require.Equal(t, devices.ValidationError{}.Wrap(
-				"SetRemoteEraseOptions", "check RPE credentials",
-				"ssdPassword and psid require secureEraseAllSSDs to be selected",
-			), err)
+			useCase, wsmanMock, management, repo := initInfoTest(t)
+			ctx := context.Background()
+			device := entity.Device{GUID: "device-guid", TenantID: "tenant-id"}
+
+			repo.EXPECT().GetByID(ctx, device.GUID, device.TenantID).Return(&device, nil)
+			wsmanMock.EXPECT().SetupWsmanClient(ctx, device, false, true).Return(management, nil)
+			management.EXPECT().GetPowerCapabilities().Return(boot.BootCapabilitiesResponse{PlatformErase: 0x4010044}, nil)
+			management.EXPECT().SetRemoteEraseOptions(tc.mask, devicewsman.RPECredentials{}).Return(nil)
+
+			require.NoError(t, useCase.SetRemoteEraseOptions(ctx, device.GUID, device.TenantID, tc.req))
 		})
 	}
 }
@@ -574,10 +577,10 @@ func TestSetRemoteEraseOptionsCredentialByteLimits(t *testing.T) {
 		{"33 ASCII password bytes", devicewsman.RPECredentials{SSDPassword: strings.Repeat("p", 33)}, ""},
 		{"64-byte password and PSID", devicewsman.RPECredentials{SSDPassword: strings.Repeat("p", 64), PSID: strings.Repeat("s", 64)}, ""},
 		{"64 multibyte password bytes", devicewsman.RPECredentials{SSDPassword: strings.Repeat("\xc3\xa9", 32), PSID: "drive-psid"}, ""},
-		{"65 ASCII password bytes", devicewsman.RPECredentials{SSDPassword: strings.Repeat("p", 65)}, "ssdPassword must not exceed 64 UTF-8 bytes"},
-		{"66 multibyte password bytes", devicewsman.RPECredentials{SSDPassword: strings.Repeat("\xc3\xa9", 33)}, "ssdPassword must not exceed 64 UTF-8 bytes"},
+		{"65 ASCII password bytes", devicewsman.RPECredentials{SSDPassword: strings.Repeat("p", 65)}, "ssdPassword must not exceed 64 bytes"},
+		{"66 multibyte password bytes", devicewsman.RPECredentials{SSDPassword: strings.Repeat("\xc3\xa9", 33)}, "ssdPassword must not exceed 64 bytes"},
 		{"65 PSID bytes", devicewsman.RPECredentials{PSID: strings.Repeat("s", 65)}, "psid must not exceed 64 bytes"},
-		{"both credentials oversized", devicewsman.RPECredentials{SSDPassword: strings.Repeat("p", 65), PSID: strings.Repeat("s", 65)}, "ssdPassword must not exceed 64 UTF-8 bytes"},
+		{"both credentials oversized", devicewsman.RPECredentials{SSDPassword: strings.Repeat("p", 65), PSID: strings.Repeat("s", 65)}, "ssdPassword must not exceed 64 bytes"},
 	} {
 		tc := tc
 

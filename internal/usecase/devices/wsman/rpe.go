@@ -228,7 +228,7 @@ func (c *ConnectionEntry) verifyPutLatched(putErr error, wantCSMEReset bool, tlv
 func buildRPETLVParams(tlvMask int, credentials RPECredentials) (encodedParams string, numParams int, err error) {
 	parameters, err := boot.NewRPEParameters(uint32(tlvMask), credentials.PSID, credentials.SSDPassword) //nolint:gosec // non-negative hardware mask, CSME signal stripped by caller
 	if err != nil {
-		return "", 0, fmt.Errorf("buildRPETLVParams: %w", err)
+		return "", 0, err
 	}
 
 	buffer, err := boot.CreateRPETLVBuffer(parameters)

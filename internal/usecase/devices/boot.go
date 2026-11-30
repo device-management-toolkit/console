@@ -157,10 +157,12 @@ func (uc *UseCase) SetRemoteEraseOptions(c context.Context, guid, tenantID strin
 		req.UnconfigureCSME,
 	)
 
-	if err := device.SetRemoteEraseOptions(eraseMask, deviceManagement.RPECredentials{
-		SSDPassword: req.SSDPassword,
-		PSID:        req.PSID,
-	}); err != nil {
+	var credentials deviceManagement.RPECredentials
+	if req.SecureEraseAllSSDs {
+		credentials = deviceManagement.RPECredentials{SSDPassword: req.SSDPassword, PSID: req.PSID}
+	}
+
+	if err := device.SetRemoteEraseOptions(eraseMask, credentials); err != nil {
 		if errors.Is(err, deviceManagement.ErrRPENotEnabled) {
 			return NotSupportedError{Console: consoleerrors.CreateConsoleError("Remote Platform Erase is not enabled by the BIOS on this device")}
 		}
@@ -172,18 +174,19 @@ func (uc *UseCase) SetRemoteEraseOptions(c context.Context, guid, tenantID strin
 }
 
 func validateRemoteEraseCredentials(req dto.RemoteEraseRequest) error {
+	// Credentials are ignored without SSD erase, so v1 clients sending saved values must not be rejected.
+	if !req.SecureEraseAllSSDs {
+		return nil
+	}
+
 	if len(req.SSDPassword) > boot.RPEMaxSizes[boot.RPE_SSD_MASTER_PASSWORD] {
 		return ValidationError{}.Wrap("SetRemoteEraseOptions", "check RPE credentials",
-			fmt.Sprintf("ssdPassword must not exceed %d UTF-8 bytes", boot.RPEMaxSizes[boot.RPE_SSD_MASTER_PASSWORD]))
+			fmt.Sprintf("ssdPassword must not exceed %d bytes", boot.RPEMaxSizes[boot.RPE_SSD_MASTER_PASSWORD]))
 	}
 
 	if len(req.PSID) > boot.RPEMaxSizes[boot.RPE_PSID] {
 		return ValidationError{}.Wrap("SetRemoteEraseOptions", "check RPE credentials",
 			fmt.Sprintf("psid must not exceed %d bytes", boot.RPEMaxSizes[boot.RPE_PSID]))
-	}
-
-	if !req.SecureEraseAllSSDs && (req.SSDPassword != "" || req.PSID != "") {
-		return ValidationError{}.Wrap("SetRemoteEraseOptions", "check RPE credentials", "ssdPassword and psid require secureEraseAllSSDs to be selected")
 	}
 
 	return nil

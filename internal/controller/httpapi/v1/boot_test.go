@@ -12,7 +12,6 @@ import (
 
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/mocks"
-	"github.com/device-management-toolkit/console/internal/usecase/devices"
 )
 
 func TestGetRemoteEraseCapabilities(t *testing.T) {
@@ -118,12 +117,9 @@ func TestSetRemoteEraseOptions(t *testing.T) {
 					UnconfigureCSME: true,
 					SSDPassword:     "password",
 					PSID:            "drive-psid",
-				}).Return(devices.ValidationError{}.Wrap(
-					"SetRemoteEraseOptions", "check RPE credentials",
-					"ssdPassword and psid require secureEraseAllSSDs to be selected",
-				))
+				}).Return(nil)
 			},
-			expectedCode: http.StatusBadRequest,
+			expectedCode: http.StatusOK,
 		},
 		{
 			name:        "setRemoteEraseOptions - invalid JSON payload",

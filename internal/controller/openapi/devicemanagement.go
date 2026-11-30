@@ -359,7 +359,7 @@ func (f *FuegoAdapter) registerPowerRoutes() {
 		f.server, "/api/v1/amt/boot/remoteErase/{guid}", f.setRemoteEraseOptions,
 		fuego.OptionTags("Device Management"),
 		fuego.OptionSummary("Set Remote Erase Options"),
-		fuego.OptionDescription("Submit Remote Platform Erase; a successful response confirms submission, not BIOS erase completion. At least one erase option must be selected. Nonempty ssdPassword or psid requires secureEraseAllSSDs=true; otherwise the request returns 400. Optional ssdPassword (SSD master password) is limited to 64 UTF-8 bytes with no separate character limit; optional psid (Pyrite drive revert/clear) is limited to 64 bytes."),
+		fuego.OptionDescription("Submit Remote Platform Erase; a successful response confirms submission, not BIOS erase completion. At least one erase option must be selected. ssdPassword and psid are used only when secureEraseAllSSDs=true and are ignored otherwise. Optional ssdPassword (SSD master password) is limited to 64 bytes with no separate character limit; optional psid (Pyrite drive revert/clear) is limited to 64 bytes."),
 		fuego.OptionPath("guid", "Device GUID"),
 		protectedRouteOptions(),
 	)
