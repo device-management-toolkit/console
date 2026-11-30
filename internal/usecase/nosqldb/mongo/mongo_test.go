@@ -36,12 +36,16 @@ import (
 // Each test gets its own client + deployment so queued responses don't leak
 // across tests. Caller queues responses via md.AddResponses(...) before
 // invoking the code under test.
-func newMockedDB(t *testing.T) (*mongo.Database, *drivertest.MockDeployment) {
+func newMockedDB(t *testing.T, monitors ...*event.CommandMonitor) (*mongo.Database, *drivertest.MockDeployment) {
 	t.Helper()
 
 	md := drivertest.NewMockDeployment()
 
 	opts := options.Client()
+	if len(monitors) > 0 {
+		opts.SetMonitor(monitors[0])
+	}
+
 	require.NoError(t, xoptions.SetInternalClientOptions(opts, "deployment", md))
 
 	client, err := mongo.Connect(opts)

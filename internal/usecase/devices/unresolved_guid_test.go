@@ -483,8 +483,8 @@ func TestUpdate_NullDeviceInfoKeepsUnresolvedMarker(t *testing.T) {
 
 	repo.EXPECT().GetByID(context.Background(), placeholderGUID, unresolvedTenant).Return(stored, nil)
 	repo.EXPECT().
-		Update(context.Background(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, d *entity.Device) (bool, error) {
+		UpdateFields(context.Background(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, d *entity.Device, _ map[string]bool) (bool, error) {
 			require.True(t, guidUnresolved(t, d.DeviceInfo), "the marker must survive a null deviceInfo")
 
 			return true, nil

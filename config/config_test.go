@@ -1134,3 +1134,11 @@ func TestLoadConfig_CIRACertSizeThatIsNotAScalarFallsBackToDefault(t *testing.T)
 	assert.Contains(t, logs.String(), "app.cira_cert_key_size must be a single number; using 3072")
 	assert.NotContains(t, logs.String(), `"" is not a number`)
 }
+
+func TestReadEnv_ConsoleInstanceName(t *testing.T) {
+	t.Setenv("CONSOLE_INSTANCE_NAME", "console-replica-1")
+
+	cfg := defaultConfig()
+	require.NoError(t, cleanenv.ReadEnv(cfg))
+	assert.Equal(t, "console-replica-1", cfg.InstanceName)
+}
