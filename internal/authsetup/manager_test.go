@@ -2,6 +2,7 @@ package authsetup
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ type memoryStore struct {
 	values map[string]string
 	setErr map[string]error
 	getErr error
+	delErr error
 }
 
 func newMemoryStore() *memoryStore {
@@ -51,6 +53,10 @@ func (s *memoryStore) SetKeyValue(key, value string) error {
 }
 
 func (s *memoryStore) DeleteKeyValue(key string) error {
+	if s.delErr != nil {
+		return s.delErr
+	}
+
 	delete(s.values, key)
 
 	return nil
@@ -77,7 +83,7 @@ func TestBootstrapStoresHashAndConsumesToken(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, required)
 
-	require.NoError(t, manager.Bootstrap(token, " "+testUser+" ", testPassword, testPassword))
+	require.NoError(t, manager.Bootstrap(token, testUser, testPassword, testPassword))
 
 	require.Equal(t, testUser, store.values[secrets.KeyringAdminUsernameKey])
 	require.True(t, secrets.VerifyPBKDF2Hash(store.values[secrets.KeyringAdminPasswordKey], testPassword))
@@ -101,7 +107,11 @@ func TestBootstrapRejectsInvalidInput(t *testing.T) {
 		token, user, password, again string
 		want                         error
 	}{
-		{"empty username", token, " ", testPassword, testPassword, ErrInvalidCredentials},
+		{"empty username", token, "", testPassword, testPassword, ErrInvalidCredentials},
+		{"username with spaces and non-ASCII", token, "a b 管理员", testPassword, testPassword, ErrInvalidCredentials},
+		{"username starting with a dot", token, ".admin", testPassword, testPassword, ErrInvalidCredentials},
+		{"username longer than 64", token, strings.Repeat("a", 65), testPassword, testPassword, ErrInvalidCredentials},
+		{"password with surrounding whitespace", token, testUser, " Setup-Check7! ", " Setup-Check7! ", ErrInvalidCredentials},
 		{"confirmation mismatch", token, testUser, testPassword, testPassword + "x", ErrInvalidCredentials},
 		{"weak password", token, testUser, "weakpass", "weakpass", ErrInvalidCredentials},
 		{"wrong token", "nope", testUser, testPassword, testPassword, ErrInvalidSetupToken},
@@ -133,6 +143,30 @@ func TestBootstrapRollsBackUsernameWhenHashWriteFails(t *testing.T) {
 	require.Error(t, manager.Bootstrap(manager.SetupToken(), testUser, testPassword, testPassword))
 	require.Empty(t, store.values, "a failed write must not leave a partial keyring")
 	require.NotEmpty(t, manager.SetupToken(), "setup can be retried")
+}
+
+func TestBootstrapReportsFailedRollback(t *testing.T) {
+	t.Parallel()
+
+	manager, store := newTestManager(t)
+	store.setErr[secrets.KeyringAdminPasswordKey] = errors.New("keyring locked")
+	store.delErr = errors.New("delete denied")
+
+	err := manager.Bootstrap(manager.SetupToken(), testUser, testPassword, testPassword)
+	require.ErrorContains(t, err, "keyring locked")
+	require.ErrorContains(t, err, "also failed to roll back username: delete denied")
+}
+
+func TestIsValidAdminUsername(t *testing.T) {
+	t.Parallel()
+
+	for _, valid := range []string{"admin", "a", "Admin.User_1-x", strings.Repeat("a", 64)} {
+		require.True(t, isValidAdminUsername(valid), valid)
+	}
+
+	for _, invalid := range []string{"", " admin", "admin ", "_admin", "-admin", "ad min", "ädmin", strings.Repeat("a", 65)} {
+		require.False(t, isValidAdminUsername(invalid), invalid)
+	}
 }
 
 func TestKeyringReadErrorsAreReported(t *testing.T) {

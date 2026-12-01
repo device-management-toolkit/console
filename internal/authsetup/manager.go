@@ -21,6 +21,7 @@ import (
 const (
 	setupTokenLifetime = 10 * time.Minute
 	setupTokenSize     = 32
+	maxUsernameLength  = 64
 )
 
 var (
@@ -73,8 +74,8 @@ func (m *Manager) SetupRequired() (bool, error) {
 // Bootstrap stores the first administrator credentials if token is valid and
 // the keyring is still empty. The token is single-use.
 func (m *Manager) Bootstrap(token, username, password, confirmation string) error {
-	username = strings.TrimSpace(username)
-	if username == "" || password != confirmation || !secrets.IsStrongAdminPassword(password) {
+	if !isValidAdminUsername(username) || strings.TrimSpace(password) != password ||
+		password != confirmation || !secrets.IsStrongAdminPassword(password) {
 		return ErrInvalidCredentials
 	}
 
@@ -105,7 +106,9 @@ func (m *Manager) Bootstrap(token, username, password, confirmation string) erro
 	}
 
 	if err := m.store.SetKeyValue(secrets.KeyringAdminPasswordKey, hash); err != nil {
-		_ = m.store.DeleteKeyValue(secrets.KeyringAdminUsernameKey)
+		if rollbackErr := m.store.DeleteKeyValue(secrets.KeyringAdminUsernameKey); rollbackErr != nil && !errors.Is(rollbackErr, security.ErrKeyNotFound) {
+			return fmt.Errorf("store administrator password hash: %w (also failed to roll back username: %w)", err, rollbackErr)
+		}
 
 		return fmt.Errorf("store administrator password hash: %w", err)
 	}
@@ -129,4 +132,26 @@ func (m *Manager) keyringEmpty() (bool, error) {
 	}
 
 	return usernameMissing && passwordMissing, nil
+}
+
+// isValidAdminUsername applies the username rule of the former terminal
+// prompt: 1-64 ASCII letters, digits, dots, underscores, or hyphens, starting
+// with a letter or digit.
+func isValidAdminUsername(username string) bool {
+	if username == "" || len(username) > maxUsernameLength {
+		return false
+	}
+
+	for index, char := range username {
+		isLetterOrDigit := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9'
+		if index == 0 && !isLetterOrDigit {
+			return false
+		}
+
+		if !isLetterOrDigit && char != '.' && char != '_' && char != '-' {
+			return false
+		}
+	}
+
+	return true
 }
