@@ -1632,6 +1632,15 @@ func TestDeviceRepo_ListMigratedInventory(t *testing.T) {
 	require.Len(t, results, 1)
 	require.Equal(t, "2", results[0].GUID)
 
+	countOnly := query
+	countOnly.Top = 0
+	countOnly.Skip = 500
+	results, count, err = repo.ListDevices(ctx, "a", countOnly)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+	require.NotNil(t, results)
+	require.Empty(t, results)
+
 	query.Skip = 1
 	results, count, err = repo.ListDevices(ctx, "a", query)
 	require.NoError(t, err)
@@ -1701,6 +1710,7 @@ func TestDeviceRepo_ListInventoryQueries(t *testing.T) {
 		t.Helper()
 
 		query.Count = true
+		query.Top = 25
 		rows, count, err := repo.ListDevices(t.Context(), "lab", query)
 		require.NoError(t, err)
 		require.Equal(t, len(expected), count)
@@ -1774,4 +1784,45 @@ func TestDeviceRepo_ListInventoryQueries(t *testing.T) {
 			{Field: entity.DeviceMode}, {Field: "hostname"},
 		}}, "cab")
 	})
+}
+
+func TestDeviceRepo_TagMatchingStaysConsistentWithCountAndSort(t *testing.T) {
+	t.Parallel()
+
+	pool := setupDeviceTable(t)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	migrateDeviceInventoryForTest(t, pool)
+
+	repo := sqldb.NewDeviceRepo(&db.SQL{Pool: pool, Builder: squirrel.StatementBuilder, IsEmbedded: true}, mocks.NewMockLogger(nil))
+
+	for _, device := range []*entity.Device{
+		{GUID: "g1", TenantID: "a", Hostname: "Zulu", Tags: "lab,qa", CertHash: Certhash},
+		{GUID: "g2", TenantID: "a", Hostname: "Alpha", Tags: "ops,Lab", CertHash: Certhash},
+		{GUID: "g3", TenantID: "a", Hostname: "Other", Tags: "labs", CertHash: Certhash},
+		{GUID: "g4", TenantID: "b", Hostname: "Other tenant", Tags: "lab", CertHash: Certhash},
+	} {
+		_, err := repo.Insert(t.Context(), device)
+		require.NoError(t, err)
+	}
+
+	legacy, err := repo.GetByTags(t.Context(), []string{"LAB"}, "", 25, 0, "a")
+	require.NoError(t, err)
+	require.Len(t, legacy, 2)
+	require.Equal(t, "g1", legacy[0].GUID)
+	require.Equal(t, "g2", legacy[1].GUID)
+
+	counted, count, err := repo.ListDevices(t.Context(), "a", entity.DeviceListQuery{Tags: "LAB", Top: 25, Count: true})
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+	require.Len(t, counted, 2)
+	require.Equal(t, legacy[0].GUID, counted[0].GUID)
+	require.Equal(t, legacy[1].GUID, counted[1].GUID)
+
+	sorted, _, err := repo.ListDevices(t.Context(), "a", entity.DeviceListQuery{
+		Tags: "LAB", Top: 25, Order: []entity.DeviceSort{{Field: "hostname"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, sorted, 2)
+	require.Equal(t, legacy[1].GUID, sorted[0].GUID)
+	require.Equal(t, legacy[0].GUID, sorted[1].GUID)
 }

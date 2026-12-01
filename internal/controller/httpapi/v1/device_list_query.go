@@ -19,8 +19,12 @@ func parseDeviceListQuery(values url.Values) (entity.DeviceListQuery, error) {
 		Managed: values.Get("activated") == "true", Discovered: values.Get("discovered") == "true",
 	}
 
-	if values.Has("$filter") {
-		filter, err := parseDeviceFilter(values.Get("$filter"))
+	if filters := values["$filter"]; len(filters) > 0 {
+		if len(filters) > 1 {
+			return q, deviceQueryError("$filter may only appear once")
+		}
+
+		filter, err := parseDeviceFilter(filters[0])
 		if err != nil {
 			return q, fmt.Errorf("invalid $filter: %w", err)
 		}

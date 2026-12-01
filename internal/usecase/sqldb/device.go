@@ -6,7 +6,6 @@ import (
 	"errors"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/Masterminds/squirrel"
@@ -447,24 +446,8 @@ func (r *DeviceRepo) GetByTags(_ context.Context, tags []string, method string, 
 			"deviceinfo").
 		From("devices")
 
-	if method == "AND" {
-		// All tags must be present (simulating an 'AND' operation)
-		for _, tag := range tags {
-			builder = builder.Where("(',' || tags || ',') LIKE ? AND tenantId = ?", "%,"+tag+",%", tenantID)
-		}
-	} else {
-		var params []interface{}
-		// Any tag is present (simulating an 'OR' operation)
-		var conditions []string
-		for _, tag := range tags {
-			conditions = append(conditions, "(',' || tags || ',') LIKE ?")
-			params = append(params, "%,"+tag+",%")
-		}
-
-		tagsCondition := strings.Join(conditions, " OR ")
-
-		builder = builder.Where("("+tagsCondition+") AND tenantId = ?", append(params, tenantID)...)
-	}
+	builder = builder.Where(squirrel.Eq{deviceTenantColumn: tenantID}).
+		Where(deviceTagsPredicate(tags, method))
 
 	limitedLimit := uint64(0)
 	if limit > 0 {

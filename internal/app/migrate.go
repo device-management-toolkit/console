@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -53,12 +54,14 @@ func Init(cfg *config.Config) error {
 		log.Printf("migrate: environment variable not declared: DB_URL -- using embedded database")
 	}
 
-	migrationsSource, err := iofs.New(content, "migrations")
+	postgres := strings.HasPrefix(databaseURL, db.PostgresPrefix)
+
+	migrationsSource, err := sqlMigrations(postgres)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	if strings.HasPrefix(databaseURL, db.PostgresPrefix) {
+	if postgres {
 		err := setupHostedDB(migrationsSource, databaseURL)
 		if err != nil {
 			return err
@@ -72,6 +75,45 @@ func Init(cfg *config.Config) error {
 	}
 
 	return nil
+}
+
+const deviceInventoryMigrationVersion = 20261127000000
+
+func sqlMigrations(postgres bool) (source.Driver, error) {
+	driver, err := iofs.New(content, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("open SQL migrations: %w", err)
+	}
+
+	if postgres {
+		return postgresMigrationSource{driver}, nil
+	}
+
+	return driver, nil
+}
+
+type postgresMigrationSource struct {
+	source.Driver
+}
+
+// ReadUp adds the PostgreSQL collation to the marked sort keys. SQLite uses
+// its default binary collation when those markers remain SQL comments.
+func (p postgresMigrationSource) ReadUp(version uint) (io.ReadCloser, string, error) {
+	reader, name, err := p.Driver.ReadUp(version)
+	if err != nil || version != deviceInventoryMigrationVersion {
+		return reader, name, err
+	}
+
+	defer reader.Close()
+
+	script, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, "", fmt.Errorf("read device inventory migration: %w", err)
+	}
+
+	migrationSQL := strings.ReplaceAll(string(script), "/* inventory sort collation */", `COLLATE "C"`)
+
+	return io.NopCloser(strings.NewReader(migrationSQL)), name, nil
 }
 
 func setupLocalDB(migrationsSource source.Driver) error {

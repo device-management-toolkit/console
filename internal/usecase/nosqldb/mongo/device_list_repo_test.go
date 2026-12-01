@@ -147,7 +147,7 @@ func TestDeviceRepo_ListDevicesSendsLiteralQueryValues(t *testing.T) {
 		findResponse(deviceListNamespace),
 	)
 	query := entity.DeviceListQuery{
-		Count: true, Hostname: "lab:01", FriendlyName: "Rack (A) #2", Tags: "R&D.*",
+		Top: 25, Count: true, Hostname: "lab:01", FriendlyName: "Rack (A) #2", Tags: "R&D.*",
 		Filter: &entity.DeviceFilter{Field: entity.DeviceOS, Operator: "contains", Value: "os [test].*"},
 		Order:  []entity.DeviceSort{{Field: entity.DeviceAMTVersion, Descending: true}},
 	}
@@ -177,4 +177,20 @@ func TestDeviceRepo_ListDevicesSendsLiteralQueryValues(t *testing.T) {
 		{Key: entity.DeviceVersionSortColumn, Value: int32(-1)},
 		{Key: "guid", Value: int32(1)},
 	}, sort)
+}
+
+func TestDeviceRepo_ListDevicesWithZeroTopOnlyCounts(t *testing.T) {
+	t.Parallel()
+
+	db, deployment := newMockedDB(t)
+	deployment.AddResponses(findResponse(deviceListNamespace, bson.D{{Key: "n", Value: int64(2)}}))
+
+	rows, count, err := mongo.NewDeviceRepo(db).ListDevices(t.Context(), "tenant", entity.DeviceListQuery{
+		Top: 0, Skip: 10, Count: true,
+		Filter: &entity.DeviceFilter{Field: entity.DeviceSKU, Operator: "eq", Value: "vpro"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+	require.NotNil(t, rows)
+	require.Empty(t, rows)
 }

@@ -75,7 +75,7 @@ func (f *FuegoAdapter) registerDeviceQueryRoutes() {
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("List Devices"),
 		fuego.OptionDescription("Retrieve devices with optional pagination and sorting. Filters combine with AND."),
-		fuego.OptionQueryInt("$top", "Number of records to return"),
+		fuego.OptionQueryInt("$top", "Number of records to return. Defaults to 25 when omitted. Zero returns an empty page."),
 		fuego.OptionQueryInt("$skip", "Number of records to skip"),
 		fuego.OptionQueryBool("$count", "Include the total number of matching devices before pagination"),
 		fuego.OptionQuery("tags", "Comma-separated list of tags to filter devices"),

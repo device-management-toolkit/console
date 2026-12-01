@@ -50,7 +50,7 @@ func sqlDeviceFilter(filter *entity.DeviceFilter) squirrel.Sqlizer {
 	}
 }
 
-func (r *DeviceRepo) deviceListPredicate(tenantID string, query entity.DeviceListQuery) squirrel.And {
+func deviceListPredicate(tenantID string, query entity.DeviceListQuery) squirrel.And {
 	where := squirrel.And{squirrel.Eq{deviceTenantColumn: tenantID}}
 	if query.Managed {
 		where = append(where, squirrel.Expr(activatedWhere))
@@ -69,7 +69,7 @@ func (r *DeviceRepo) deviceListPredicate(tenantID string, query entity.DeviceLis
 	}
 
 	if query.Tags != "" {
-		where = append(where, r.deviceListTags(query.Tags, query.TagMethod))
+		where = append(where, deviceTagsPredicate(strings.Split(query.Tags, ","), query.TagMethod))
 	}
 
 	if query.Filter != nil {
@@ -79,16 +79,13 @@ func (r *DeviceRepo) deviceListPredicate(tenantID string, query entity.DeviceLis
 	return where
 }
 
-func (r *DeviceRepo) deviceListTags(tags, method string) squirrel.Sqlizer {
-	var matches []squirrel.Sqlizer
+// deviceTagsPredicate preserves the legacy LIKE matching on both list paths,
+// including SQLite's default ASCII case-insensitive comparisons.
+func deviceTagsPredicate(tags []string, method string) squirrel.Sqlizer {
+	matches := make([]squirrel.Sqlizer, 0, len(tags))
 
-	for tag := range strings.SplitSeq(tags, ",") {
-		token := "," + tag + ","
-		if r.IsEmbedded {
-			matches = append(matches, squirrel.Expr("instr(',' || tags || ',', ?) > 0", token))
-		} else {
-			matches = append(matches, squirrel.Expr("strpos(',' || tags || ',', ?) > 0", token))
-		}
+	for _, tag := range tags {
+		matches = append(matches, squirrel.Expr("(',' || tags || ',') LIKE ?", "%,"+tag+",%"))
 	}
 
 	if method == "AND" {
@@ -148,14 +145,7 @@ func deviceOrderDirection(item entity.DeviceSort) string {
 }
 
 func (r *DeviceRepo) ListDevices(ctx context.Context, tenantID string, query entity.DeviceListQuery) ([]entity.Device, int, error) {
-	const defaultTop = 100
-
-	top := defaultTop
-	if query.Top > 0 {
-		top = query.Top
-	}
-
-	where := r.deviceListPredicate(tenantID, query)
+	where := deviceListPredicate(tenantID, query)
 
 	var count int
 
@@ -170,8 +160,12 @@ func (r *DeviceRepo) ListDevices(ctx context.Context, tenantID string, query ent
 		}
 	}
 
+	if query.Top <= 0 {
+		return []entity.Device{}, count, nil
+	}
+
 	rows, err := r.readDeviceList(ctx, r.deviceListRows().Where(where).
-		OrderBy(r.deviceListOrder(query.Order)...).Limit(uint64(top)).Offset(uint64(max(query.Skip, 0))), "ListDevices")
+		OrderBy(r.deviceListOrder(query.Order)...).Limit(uint64(query.Top)).Offset(uint64(max(query.Skip, 0))), "ListDevices")
 
 	return rows, count, err
 }

@@ -47,6 +47,7 @@ func TestDeviceListRejectsInvalidQuery(t *testing.T) {
 	_, engine := devicesTest(t)
 
 	for _, test := range []struct{ key, value string }{
+		{"$top", ""},
 		{"$orderby", "invalid"},
 		{"$orderby", ""},
 		{"$orderby", "hostname sideways"},
@@ -116,4 +117,55 @@ func TestParseDeviceFilterParenthesesChangePrecedence(t *testing.T) {
 	require.Equal(t, "and", grouped.Operator)
 	require.Len(t, grouped.Children, 2)
 	require.Equal(t, "or", grouped.Children[0].Operator)
+}
+
+func TestDeviceListTopZeroAndDefault(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name, suffix, body string
+		query              entity.DeviceListQuery
+	}{
+		{"zero with count", "?hostname=lab&%24top=0&%24count=true", `{"totalCount":2,"data":[]}`, entity.DeviceListQuery{Hostname: "lab", Count: true}},
+		{"zero without count", "?%24top=0", `[]`, entity.DeviceListQuery{}},
+		{"omitted top", "?hostname=lab&%24count=true", "", entity.DeviceListQuery{Hostname: "lab", Top: DefaultPageSize, Count: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			mock, engine := devicesTest(t)
+			query := test.query
+
+			rows := []dto.Device{}
+			if query.Top > 0 {
+				rows = append(rows, dto.Device{GUID: "g1"})
+			}
+
+			mock.EXPECT().ListDevices(gomock.Any(), "", query).Return(rows, 2, nil)
+
+			res := httptest.NewRecorder()
+			engine.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/v1/devices"+test.suffix, http.NoBody))
+			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+
+			if test.body == "" {
+				require.Contains(t, res.Body.String(), `"guid":"g1"`)
+
+				return
+			}
+
+			require.JSONEq(t, test.body, res.Body.String())
+		})
+	}
+}
+
+func TestDeviceListRejectsRepeatedFilter(t *testing.T) {
+	t.Parallel()
+
+	_, engine := devicesTest(t)
+	query := url.Values{"$filter": {"skuType eq 'vPro'", "skuType eq 'ISM'"}}
+	res := httptest.NewRecorder()
+	engine.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/v1/devices?"+query.Encode(), http.NoBody))
+
+	require.Equal(t, http.StatusBadRequest, res.Code)
+	require.Contains(t, res.Body.String(), "$filter may only appear once")
 }

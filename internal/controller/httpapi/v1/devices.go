@@ -120,6 +120,12 @@ func (dr *deviceRoutes) LoginRedirection(c *gin.Context) {
 }
 
 func (dr *deviceRoutes) get(c *gin.Context) {
+	if top, present := c.GetQuery("$top"); present && top == "" {
+		ErrorResponse(c, ErrInvalidInteger)
+
+		return
+	}
+
 	var odata OData
 	if err := odata.BindAndValidate(c); err != nil {
 		ErrorResponse(c, err)
@@ -134,7 +140,7 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 		return
 	}
 
-	if expandedDeviceQuery(query, odata.Count) {
+	if odata.Top == 0 || expandedDeviceQuery(query, odata.Count) {
 		query.Top, query.Skip, query.Count = odata.Top, odata.Skip, odata.Count
 		items, count, err := dr.t.ListDevices(c.Request.Context(), middleware.TenantID(c), query)
 		dr.respondDeviceList(c, odata.Count, items, count, err)

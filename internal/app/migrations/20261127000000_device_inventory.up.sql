@@ -11,6 +11,7 @@ ALTER TABLE devices ADD COLUMN sortmpsinstance TEXT;
 ALTER TABLE devices ADD COLUMN sortmpsusername TEXT;
 ALTER TABLE devices ADD COLUMN sortdnssuffix TEXT;
 
-CREATE INDEX devices_skutype_idx ON devices (tenantid, skutype, guid);
-CREATE INDEX devices_fwversionsort_idx ON devices (tenantid, fwversionsort, guid);
-CREATE INDEX devices_activationtype_idx ON devices (tenantid, activationtype, guid);
+-- Console replaces the collation comments with COLLATE "C" on PostgreSQL.
+CREATE INDEX devices_skutype_idx ON devices (tenantid, skutype /* inventory sort collation */, guid /* inventory sort collation */);
+CREATE INDEX devices_fwversionsort_idx ON devices (tenantid, fwversionsort /* inventory sort collation */, guid /* inventory sort collation */);
+CREATE INDEX devices_activationtype_idx ON devices (tenantid, activationtype /* inventory sort collation */, guid /* inventory sort collation */);

@@ -176,11 +176,6 @@ func (r *DeviceRepo) ListDevices(ctx context.Context, tenantID string, query ent
 		return result, 0, nil
 	}
 
-	top := query.Top
-	if top == 0 {
-		top = DefaultTop
-	}
-
 	filter, err := mongoDeviceListPredicate(tenantID, query)
 	if err != nil {
 		return nil, 0, err
@@ -200,8 +195,13 @@ func (r *DeviceRepo) ListDevices(ctx context.Context, tenantID string, query ent
 		}
 	}
 
+	// MongoDB treats a limit of zero as unlimited.
+	if query.Top <= 0 {
+		return result, int(count), nil
+	}
+
 	cur, err := r.col.Find(ctx, filter, options.Find().SetSort(order).
-		SetSkip(int64(max(query.Skip, 0))).SetLimit(int64(top)))
+		SetSkip(int64(max(query.Skip, 0))).SetLimit(int64(query.Top)))
 	if err != nil {
 		return nil, 0, fmt.Errorf("query matching devices: %w", err)
 	}

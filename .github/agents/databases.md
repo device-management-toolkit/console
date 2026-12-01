@@ -40,8 +40,11 @@ embedded into the binary (`//go:embed all:migrations` in
 | SQLite | `setupLocalDB` applies the same embedded migrations |
 | MongoDB | Skipped entirely — `Init` returns early. Mongo is schemaless; `ensureIndexes` in `internal/usecase/nosqldb/mongo` creates the unique constraints instead. |
 
-So a new migration file affects **both** SQL backends. Write SQL that works on
-Postgres and SQLite, and test on both.
+Migrations under `internal/app/migrations/` affect both SQL backends. For
+device inventory sort indexes, Console resolves the collation markers to
+`COLLATE "C"` on PostgreSQL. SQLite ignores the markers as comments and uses
+its default binary collation. Use Console startup to apply this migration on
+PostgreSQL so the index collations match the device list query.
 
 ### Writing a migration
 

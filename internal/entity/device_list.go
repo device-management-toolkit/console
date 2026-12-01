@@ -29,6 +29,7 @@ type DeviceSort struct {
 	Descending bool
 }
 
+// DeviceListQuery contains a validated page size. A zero Top requests no rows.
 type DeviceListQuery struct {
 	Hostname, FriendlyName, Tags, TagMethod string
 	Managed, Discovered                     bool
