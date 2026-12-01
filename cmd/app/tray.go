@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/app"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi"
 	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/tray"
@@ -28,7 +29,7 @@ func isTerminal() bool {
 	return fi.Mode()&os.ModeCharDevice != 0
 }
 
-func runWithTray(cfg *config.Config, l logger.Interface) {
+func runWithTray(cfg *config.Config, l logger.Interface, setup *app.FirstRunSetup) {
 	urls := listenURLs(cfg)
 	primaryURL := urls[0]
 
@@ -44,7 +45,7 @@ func runWithTray(cfg *config.Config, l logger.Interface) {
 	// While first-run setup is pending, stay in the foreground: the setup token
 	// lives only in this process and must be shown on this terminal, never in
 	// the background log file.
-	if os.Getenv("DMT_BACKGROUND") == "" && isTerminal() && cfg.SetupToken == "" {
+	if os.Getenv("DMT_BACKGROUND") == "" && isTerminal() && setup == nil {
 		// Print before re-exec; after fork, stderr is the log file.
 		for _, u := range urls {
 			log.Printf("DMT Console running at %s", u)
@@ -55,14 +56,14 @@ func runWithTray(cfg *config.Config, l logger.Interface) {
 
 	// Logged here, not in main: the setup token lives only in memory, so only
 	// the process that serves setup (the relaunched child) can print a valid URL.
-	logSetupURLIfUIUnavailable(cfg.SetupAPIBase, cfg.SetupToken, httpapi.HasUI())
+	logSetupURLIfUIUnavailable(cfg.SetupAPIBase, setupToken(setup), httpapi.HasUI())
 
 	trayManager := tray.New(tray.Config{
 		AppName:  "DMT Console",
 		URL:      primaryURL,
 		Headless: isHeadlessBuild,
 		OnReady: func() {
-			go runAppFunc(cfg, l)
+			go runAppFunc(cfg, l, setup)
 
 			for _, u := range urls {
 				log.Printf("DMT Console running at %s", u)

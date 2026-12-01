@@ -295,7 +295,7 @@ func TestRun(t *testing.T) { //nolint:tparallel // t.Setenv is incompatible with
 			cfg: cfg,
 			expectFunc: func(_ *testing.T) {
 				go func() {
-					Run(cfg, logger.New("info"))
+					Run(cfg, logger.New("info"), nil)
 				}()
 			},
 		},
@@ -314,25 +314,20 @@ func TestRun(t *testing.T) { //nolint:tparallel // t.Setenv is incompatible with
 	}
 }
 
-func TestNewAuthSetupServer(t *testing.T) { //nolint:paralleltest // mutates package-level AuthSetup
-	require.Nil(t, newAuthSetupServer(&config.Config{}, logger.New("error")),
+func TestNewAuthSetupServer(t *testing.T) {
+	t.Parallel()
+
+	require.Nil(t, newAuthSetupServer(&config.Config{}, logger.New("error"), nil),
 		"no setup server unless keyring setup is pending")
 	require.Nil(t, serverNotify(nil), "a missing setup server never signals shutdown")
 
 	manager, err := authsetup.NewManager(emptyKeyring{})
 	require.NoError(t, err)
 
-	AuthSetup = manager
-
-	t.Cleanup(func() { AuthSetup = nil })
-
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	cfg := &config.Config{}
-	cfg.SetupListener = listener
-
-	server := newAuthSetupServer(cfg, logger.New("error"))
+	server := newAuthSetupServer(&config.Config{}, logger.New("error"), &FirstRunSetup{Manager: manager, Listener: listener})
 	require.NotNil(t, server)
 	require.NotNil(t, serverNotify(server))
 	require.NoError(t, server.Shutdown())

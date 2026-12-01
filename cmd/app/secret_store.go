@@ -9,7 +9,6 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
 
 	"github.com/device-management-toolkit/console/config"
-	"github.com/device-management-toolkit/console/internal/app"
 	"github.com/device-management-toolkit/console/internal/authsetup"
 	"github.com/device-management-toolkit/console/pkg/secrets"
 )
@@ -36,34 +35,43 @@ var newKeyringStorageFunc = func() credentialStore {
 	return security.NewKeyRingStorage(keyringServiceName)
 }
 
-func handleAdminCredentials(cfg *config.Config) {
+// handleAdminCredentials resolves the standalone administrator credentials.
+// It returns the first-run setup Manager when keyring setup is pending, or nil.
+func handleAdminCredentials(cfg *config.Config) *authsetup.Manager {
 	if cfg.Disabled {
 		log.Print("Auth is disabled; skipping admin credential resolution.")
 
-		return
+		return nil
 	}
 
 	if cfg.ClientID != "" {
 		log.Print("OAuth2/OIDC is configured; skipping standalone admin credential resolution.")
 
-		return
+		return nil
 	}
 
 	switch cfg.SecretBackend {
 	case "config":
 		handleAdminPassword(cfg)
 	case "keyring":
-		if err := loadKeyringAdminCredentials(cfg, newKeyringStorageFunc()); err != nil {
+		manager, err := loadKeyringAdminCredentials(cfg, newKeyringStorageFunc())
+		if err != nil {
 			log.Fatalf("keyring admin credentials: %v", err)
 		}
+
+		return manager
 	default:
 		log.Fatalf("%v", config.ErrAuthSecretBackendInvalid)
 	}
+
+	return nil
 }
 
-func loadKeyringAdminCredentials(cfg *config.Config, store credentialStore) error {
+// loadKeyringAdminCredentials loads the keyring administrator credentials. When
+// both entries are absent it returns the first-run setup Manager instead.
+func loadKeyringAdminCredentials(cfg *config.Config, store credentialStore) (*authsetup.Manager, error) {
 	if store == nil {
-		return errKeystoreUnavailable
+		return nil, errKeystoreUnavailable
 	}
 
 	username, usernameErr := store.GetKeyValue(keyringAdminUsername)
@@ -73,33 +81,19 @@ func loadKeyringAdminCredentials(cfg *config.Config, store credentialStore) erro
 
 	switch {
 	case usernameErr != nil && !usernameMissing:
-		return fmt.Errorf("reading administrator username from OS keyring; ensure the keyring is available and unlocked: %w", usernameErr)
+		return nil, fmt.Errorf("reading administrator username from OS keyring; ensure the keyring is available and unlocked: %w", usernameErr)
 	case passwordErr != nil && !passwordMissing:
-		return fmt.Errorf("reading administrator password hash from OS keyring; ensure the keyring is available and unlocked: %w", passwordErr)
+		return nil, fmt.Errorf("reading administrator password hash from OS keyring; ensure the keyring is available and unlocked: %w", passwordErr)
 	case usernameMissing && passwordMissing:
-		return startKeyringSetup(cfg, store)
+		return authsetup.NewManager(store)
 	case usernameMissing || passwordMissing:
-		return errPartialAdminCredentials
+		return nil, errPartialAdminCredentials
 	case strings.TrimSpace(username) == "" || !secrets.IsPBKDF2Hash(passwordHash):
-		return errInvalidAdminCredentials
+		return nil, errInvalidAdminCredentials
 	}
 
 	cfg.AdminUsername = username
 	cfg.AdminPassword = passwordHash
 
-	return nil
-}
-
-// startKeyringSetup issues the in-memory one-time token for the loopback
-// setup page. app.Run serves setup with this same Manager.
-func startKeyringSetup(cfg *config.Config, store credentialStore) error {
-	manager, err := authsetup.NewManager(store)
-	if err != nil {
-		return err
-	}
-
-	cfg.SetupToken = manager.SetupToken()
-	app.AuthSetup = manager
-
-	return nil
+	return nil, nil
 }

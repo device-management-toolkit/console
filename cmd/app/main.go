@@ -54,8 +54,8 @@ var (
 var (
 	initializeConfigFunc = config.NewConfig
 	initializeAppFunc    = app.Init
-	runAppFunc           = func(cfg *config.Config, log logger.Interface) {
-		app.Run(cfg, log)
+	runAppFunc           = func(cfg *config.Config, log logger.Interface, setup *app.FirstRunSetup) {
+		app.Run(cfg, log, setup)
 	}
 	// Certificate loading functions for testability.
 	loadOrGenerateRootCertFunc      = certificates.LoadOrGenerateRootCertificateWithVault
@@ -89,9 +89,10 @@ func main() {
 	l := logger.New(cfg.Level)
 
 	handleEncryptionKey(cfg)
-	handleAdminCredentials(cfg)
+	setupManager := handleAdminCredentials(cfg)
 
-	if err := prepareSetupListener(cfg); err != nil {
+	setup, err := prepareSetupListener(cfg, setupManager)
+	if err != nil {
 		log.Fatal(err)
 	}
 
@@ -101,33 +102,44 @@ func main() {
 	}
 
 	if trayBuildEnabled && config.TrayMode {
-		runWithTray(cfg, l)
+		runWithTray(cfg, l, setup)
 	} else {
-		logSetupURLIfUIUnavailable(cfg.SetupAPIBase, cfg.SetupToken, httpapi.HasUI())
+		logSetupURLIfUIUnavailable(cfg.SetupAPIBase, setupToken(setup), httpapi.HasUI())
 		handleDebugMode(cfg, l)
-		runAppFunc(cfg, l)
+		runAppFunc(cfg, l, setup)
 	}
 }
 
-func prepareSetupListener(cfg *config.Config) error {
-	if cfg.SetupToken == "" {
-		return nil
+// prepareSetupListener binds the loopback setup listener when first-run setup
+// is pending. The token stays in the Manager; only the non-secret listener URL
+// is put in cfg, for the UI.
+func prepareSetupListener(cfg *config.Config, manager *authsetup.Manager) (*app.FirstRunSetup, error) {
+	if manager == nil {
+		return nil, nil
 	}
 
 	var listenConfig net.ListenConfig
 
 	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
-		return fmt.Errorf("start local setup listener: %w", err)
+		return nil, fmt.Errorf("start local setup listener: %w", err)
 	}
 
 	// A bound TCP listener's address always has a port.
 	_, port, _ := net.SplitHostPort(listener.Addr().String())
 
-	cfg.SetupListener = listener
 	cfg.SetupAPIBase = "https://localhost:" + port
 
-	return nil
+	return &app.FirstRunSetup{Manager: manager, Listener: listener}, nil
+}
+
+// setupToken returns the pending one-time setup token, or "".
+func setupToken(setup *app.FirstRunSetup) string {
+	if setup == nil {
+		return ""
+	}
+
+	return setup.Manager.SetupToken()
 }
 
 // setupPageURL returns the token-free loopback URL that opens the setup page
@@ -135,7 +147,7 @@ func prepareSetupListener(cfg *config.Config) error {
 // token-bearing page server-side, so the token never appears in the launched
 // browser's (or tray's) process arguments.
 func setupPageURL(cfg *config.Config) string {
-	if cfg.SetupToken == "" || cfg.SetupAPIBase == "" {
+	if cfg.SetupAPIBase == "" {
 		return ""
 	}
 
@@ -210,7 +222,7 @@ func handleDebugMode(cfg *config.Config, l logger.Interface) {
 		return
 	}
 
-	if cfg.SetupToken != "" || os.Getenv("GIN_MODE") != "debug" {
+	if cfg.SetupAPIBase != "" || os.Getenv("GIN_MODE") != "debug" {
 		go launchBrowser(cfg)
 	}
 }

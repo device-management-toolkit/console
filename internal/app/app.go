@@ -4,6 +4,7 @@ package app
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,14 +33,18 @@ import (
 // CertStore holds the certificate store for domain certificates (set during Init).
 var CertStore security.Storager
 
-// AuthSetup is the keyring first-run setup Manager created by cmd/app, or nil.
-// It holds the in-memory setup token, so Run must serve setup with it.
-var AuthSetup *authsetup.Manager
+// FirstRunSetup is a pending keyring first-run setup that cmd/app hands to
+// Run. Manager holds the one-time token in memory only; Listener is the
+// loopback listener the setup page is served on.
+type FirstRunSetup struct {
+	Manager  *authsetup.Manager
+	Listener net.Listener
+}
 
 var Version = "DEVELOPMENT"
 
 // Run creates objects via constructors.
-func Run(cfg *config.Config, log logger.Interface) {
+func Run(cfg *config.Config, log logger.Interface, setup *FirstRunSetup) {
 	cfg.Version = Version
 	log.Info("app - Run - version: " + cfg.Version)
 	// route standard and Gin logs through our JSON logger
@@ -62,7 +67,7 @@ func Run(cfg *config.Config, log logger.Interface) {
 	usecases.AdminAuth = newAdminAuth(cfg, log)
 
 	handler := setupHTTPHandler(cfg, log, usecases)
-	authSetupServer := newAuthSetupServer(cfg, log)
+	authSetupServer := newAuthSetupServer(cfg, log, setup)
 
 	ciraServer := setupCIRAServer(cfg, log, repos.Closer, usecases)
 
@@ -79,14 +84,14 @@ func Run(cfg *config.Config, log logger.Interface) {
 
 // newAuthSetupServer serves first-run setup on the loopback listener that
 // cmd/app bound for it. It is nil unless keyring setup is pending.
-func newAuthSetupServer(cfg *config.Config, log logger.Interface) *httpserver.Server {
-	if AuthSetup == nil || cfg.SetupListener == nil {
+func newAuthSetupServer(cfg *config.Config, log logger.Interface, setup *FirstRunSetup) *httpserver.Server {
+	if setup == nil || setup.Manager == nil || setup.Listener == nil {
 		return nil
 	}
 
 	return httpserver.New(
-		httpapi.NewLocalSetupHandler(cfg, log, AuthSetup),
-		httpserver.Listener(cfg.SetupListener),
+		httpapi.NewLocalSetupHandler(cfg, log, setup.Manager),
+		httpserver.Listener(setup.Listener),
 		httpserver.TLS(true, "", ""),
 		httpserver.Logger(log),
 	)

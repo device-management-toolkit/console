@@ -286,7 +286,6 @@ func TestLaunchBrowserSetupOpensTokenFreeRedirect(t *testing.T) { //nolint:paral
 	cfg := &config.Config{
 		HTTP: config.HTTP{Host: "myserver", Port: "8443"},
 		Auth: config.Auth{
-			SetupToken:   "super-secret-token",
 			SetupAPIBase: "https://localhost:12345",
 		},
 	}
@@ -295,10 +294,6 @@ func TestLaunchBrowserSetupOpensTokenFreeRedirect(t *testing.T) { //nolint:paral
 	// listener adds it server-side in the /setup/redirect response.
 	cmd, args := expectedOpenBrowserArgs("https://localhost:12345/setup/redirect")
 	mockCmdExecutor.On("Execute", cmd, args).Return(nil)
-
-	for _, arg := range args {
-		assert.NotContains(t, arg, "super-secret-token")
-	}
 
 	launchBrowser(cfg)
 

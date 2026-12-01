@@ -19,6 +19,7 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/app"
+	"github.com/device-management-toolkit/console/internal/authsetup"
 	"github.com/device-management-toolkit/console/internal/certificates"
 	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/secrets"
@@ -125,7 +126,7 @@ func TestMainFunction(_ *testing.T) { //nolint:paralleltest // cannot have simul
 		return nil
 	}
 
-	runAppFunc = func(_ *config.Config, _ logger.Interface) {}
+	runAppFunc = func(_ *config.Config, _ logger.Interface, _ *app.FirstRunSetup) {}
 
 	// Mock certificate functions
 	loadOrGenerateRootCertFunc = func(_ security.Storager, _ bool, _, _, _ string, _ bool) (*x509.Certificate, *rsa.PrivateKey, error) {
@@ -360,7 +361,9 @@ func TestLoadKeyringAdminCredentialsUsesOnlyKeyring(t *testing.T) {
 		keyringAdminPassword: hash,
 	}}
 
-	require.NoError(t, loadKeyringAdminCredentials(cfg, store))
+	manager, err := loadKeyringAdminCredentials(cfg, store)
+	require.NoError(t, err)
+	require.Nil(t, manager, "no setup when credentials exist")
 	assert.Equal(t, "keyring-user", cfg.AdminUsername)
 	assert.Equal(t, hash, cfg.AdminPassword)
 }
@@ -368,7 +371,7 @@ func TestLoadKeyringAdminCredentialsUsesOnlyKeyring(t *testing.T) {
 func TestLoadKeyringAdminCredentialsUnavailableStoreHasRecoveryGuidance(t *testing.T) {
 	t.Parallel()
 
-	err := loadKeyringAdminCredentials(&config.Config{}, nil)
+	_, err := loadKeyringAdminCredentials(&config.Config{}, nil)
 	require.ErrorIs(t, err, errKeystoreUnavailable)
 	assert.Contains(t, err.Error(), "installed, unlocked, and accessible")
 }
@@ -421,7 +424,7 @@ func TestLoadKeyringAdminCredentialsReadErrorHasRecoveryGuidance(t *testing.T) {
 				AdminUsername: "config-user",
 				AdminPassword: "config-password",
 			}}
-			err := loadKeyringAdminCredentials(cfg, store)
+			_, err := loadKeyringAdminCredentials(cfg, store)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantMessage)
 			assert.Contains(t, err.Error(), "available and unlocked")
@@ -459,7 +462,7 @@ func TestLoadKeyringAdminCredentialsUnavailableServiceDoesNotBootstrap(t *testin
 		AdminPassword: "config-password",
 	}}
 
-	err = loadKeyringAdminCredentials(cfg, store)
+	_, err = loadKeyringAdminCredentials(cfg, store)
 	require.ErrorIs(t, err, serviceErr)
 	assert.Contains(t, err.Error(), "ensure the keyring is available and unlocked")
 	assert.Equal(t, "config-user", cfg.AdminUsername)
@@ -478,7 +481,7 @@ func TestLoadKeyringAdminCredentialsRejectsPartialState(t *testing.T) {
 		keyringAdminUsername: "keyring-user",
 	}}
 
-	err := loadKeyringAdminCredentials(cfg, store)
+	_, err := loadKeyringAdminCredentials(cfg, store)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "partial")
 	assert.Equal(t, "config-user", cfg.AdminUsername)
@@ -491,20 +494,16 @@ func TestHandleAdminCredentials_FirstRunCreatesSetupTokenWithoutPrompting(t *tes
 	origFunc := newKeyringStorageFunc
 	newKeyringStorageFunc = func() credentialStore { return store }
 
-	t.Cleanup(func() {
-		newKeyringStorageFunc = origFunc
-		app.AuthSetup = nil
-	})
+	t.Cleanup(func() { newKeyringStorageFunc = origFunc })
 
 	cfg := &config.Config{Auth: config.Auth{SecretBackend: "keyring"}}
-	handleAdminCredentials(cfg)
+	manager := handleAdminCredentials(cfg)
 
 	assert.Empty(t, store.values, "first-run startup must not write credentials")
 	assert.Empty(t, cfg.AdminUsername)
 	assert.Empty(t, cfg.AdminPassword)
-	assert.NotEmpty(t, cfg.SetupToken)
-	require.NotNil(t, app.AuthSetup)
-	assert.Equal(t, cfg.SetupToken, app.AuthSetup.SetupToken())
+	require.NotNil(t, manager)
+	assert.NotEmpty(t, manager.SetupToken())
 }
 
 //nolint:paralleltest // mutates the global newKeyringStorageFunc
@@ -560,16 +559,21 @@ func TestPrepareSetupListener(t *testing.T) {
 	t.Parallel()
 
 	cfg := &config.Config{}
-	require.NoError(t, prepareSetupListener(cfg))
-	require.Nil(t, cfg.SetupListener, "no listener unless setup is pending")
+	setup, err := prepareSetupListener(cfg, nil)
+	require.NoError(t, err)
+	require.Nil(t, setup, "no listener unless setup is pending")
 
-	cfg.SetupToken = "pending"
-	require.NoError(t, prepareSetupListener(cfg))
-	require.NotNil(t, cfg.SetupListener)
+	manager, err := authsetup.NewManager(&mockCredentialStore{values: map[string]string{}})
+	require.NoError(t, err)
 
-	t.Cleanup(func() { _ = cfg.SetupListener.Close() })
+	setup, err = prepareSetupListener(cfg, manager)
+	require.NoError(t, err)
+	require.NotNil(t, setup)
+	require.Same(t, manager, setup.Manager)
 
-	addr, ok := cfg.SetupListener.Addr().(*net.TCPAddr)
+	t.Cleanup(func() { _ = setup.Listener.Close() })
+
+	addr, ok := setup.Listener.Addr().(*net.TCPAddr)
 	require.True(t, ok)
 	require.True(t, addr.IP.IsLoopback(), "setup listener must bind to loopback only")
 	require.Equal(t, "https://localhost:"+strconv.Itoa(addr.Port), cfg.SetupAPIBase)
