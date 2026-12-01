@@ -14,8 +14,8 @@ import (
 
 func HasUI() bool { return false }
 
-func NewLocalSetupHandler(_ *config.Config, _ logger.Interface, manager *authsetup.Manager) http.Handler {
-	return authsetup.NewHandler(manager)
+func NewLocalSetupHandler(_ *config.Config, l logger.Interface, manager *authsetup.Manager) http.Handler {
+	return authsetup.NewHandler(manager, l)
 }
 
 // setupUIRoutes handles UI routes when building with the noui tag.

@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/device-management-toolkit/console/internal/mocks"
+	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/secrets"
 )
 
@@ -30,7 +33,7 @@ func TestHandlerRejectsNonLoopbackRequests(t *testing.T) {
 	t.Parallel()
 
 	manager, _ := newTestManager(t)
-	handler := NewHandler(manager)
+	handler := NewHandler(manager, logger.New("error"))
 
 	for _, path := range []string{setupStatusPath, SetupRedirectPath} {
 		w := serve(handler, http.MethodGet, path, "192.0.2.10:5000", "", "")
@@ -46,7 +49,7 @@ func TestHandlerRedirectAndSetup(t *testing.T) {
 	t.Parallel()
 
 	manager, _ := newTestManager(t)
-	handler := NewHandler(manager)
+	handler := NewHandler(manager, logger.New("error"))
 	token := manager.SetupToken()
 
 	w := serve(handler, http.MethodGet, SetupRedirectPath, "127.0.0.1:5000", "", "")
@@ -65,7 +68,7 @@ func TestHandlerMethodsAndErrors(t *testing.T) {
 	t.Parallel()
 
 	manager, store := newTestManager(t)
-	handler := NewHandler(manager)
+	handler := NewHandler(manager, logger.New("error"))
 	token := manager.SetupToken()
 
 	const local = "127.0.0.1:5000"
@@ -108,4 +111,39 @@ func TestHandlerMethodsAndErrors(t *testing.T) {
 	w = serve(handler, http.MethodGet, setupStatusPath, local, "", "")
 	require.Equal(t, http.StatusInternalServerError, w.Code)
 	require.Contains(t, w.Body.String(), "SETUP_STATUS_FAILED")
+}
+
+func TestHandlerLogsSetupFailureCauses(t *testing.T) {
+	t.Parallel()
+
+	manager, store := newTestManager(t)
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	handler := NewHandler(manager, log)
+	token := manager.SetupToken()
+
+	writeErr := errors.New("keyring write denied")
+	store.setErr[secrets.KeyringAdminUsernameKey] = writeErr
+
+	log.EXPECT().Error(gomock.Any(), "authsetup - setup").Do(func(err any, _ ...any) {
+		logged, ok := err.(error)
+		require.True(t, ok)
+		require.ErrorIs(t, logged, writeErr)
+	})
+
+	body := `{"token":"` + token + `","username":"admin","password":"` + testPassword + `","confirmPassword":"` + testPassword + `"}`
+	w := serve(handler, http.MethodPost, setupPath, "127.0.0.1:5000", "", body)
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	require.NotContains(t, w.Body.String(), writeErr.Error(), "the cause is logged, not returned")
+
+	readErr := errors.New("keyring locked")
+	store.getErr = readErr
+
+	log.EXPECT().Error(gomock.Any(), "authsetup - setup status").Do(func(err any, _ ...any) {
+		logged, ok := err.(error)
+		require.True(t, ok)
+		require.ErrorIs(t, logged, readErr)
+	})
+
+	w = serve(handler, http.MethodGet, setupStatusPath, "127.0.0.1:5000", "", "")
+	require.Equal(t, http.StatusInternalServerError, w.Code)
 }

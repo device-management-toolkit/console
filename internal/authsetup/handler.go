@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/device-management-toolkit/console/pkg/logger"
 )
 
 const (
@@ -30,16 +32,18 @@ type setupRequest struct {
 	ConfirmPassword string `json:"confirmPassword"`
 }
 
-func NewHandler(manager *Manager) http.Handler {
+// NewHandler serves the setup API. l records why setup failed; the client
+// only sees a generic code, and the token and password are never logged.
+func NewHandler(manager *Manager, l logger.Interface) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc(setupStatusPath, handleSetupStatus(manager))
-	mux.HandleFunc(setupPath, handleSetup(manager))
+	mux.HandleFunc(setupStatusPath, handleSetupStatus(manager, l))
+	mux.HandleFunc(setupPath, handleSetup(manager, l))
 	mux.HandleFunc(SetupRedirectPath, handleSetupRedirect(manager))
 
 	return mux
 }
 
-func handleSetupStatus(manager *Manager) http.HandlerFunc {
+func handleSetupStatus(manager *Manager, l logger.Interface) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !allowLoopbackRequest(w, r) {
 			return
@@ -59,6 +63,7 @@ func handleSetupStatus(manager *Manager) http.HandlerFunc {
 
 		setupRequired, err := manager.SetupRequired()
 		if err != nil {
+			l.Error(err, "authsetup - setup status")
 			writeJSON(w, http.StatusInternalServerError, map[string]string{responseCodeKey: "SETUP_STATUS_FAILED"})
 
 			return
@@ -97,7 +102,7 @@ func handleSetupRedirect(manager *Manager) http.HandlerFunc {
 	}
 }
 
-func handleSetup(manager *Manager) http.HandlerFunc {
+func handleSetup(manager *Manager, l logger.Interface) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !allowLoopbackRequest(w, r) {
 			return
@@ -125,11 +130,11 @@ func handleSetup(manager *Manager) http.HandlerFunc {
 		}
 
 		err := manager.Bootstrap(request.Token, request.Username, request.Password, request.ConfirmPassword)
-		writeSetupResult(w, err)
+		writeSetupResult(w, l, err)
 	}
 }
 
-func writeSetupResult(w http.ResponseWriter, err error) {
+func writeSetupResult(w http.ResponseWriter, l logger.Interface, err error) {
 	switch {
 	case errors.Is(err, ErrAlreadyConfigured):
 		writeJSON(w, http.StatusConflict, map[string]string{responseCodeKey: "SETUP_ALREADY_COMPLETED"})
@@ -138,6 +143,7 @@ func writeSetupResult(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrInvalidCredentials):
 		writeJSON(w, http.StatusBadRequest, map[string]string{responseCodeKey: "INVALID_CREDENTIALS"})
 	case err != nil:
+		l.Error(err, "authsetup - setup")
 		writeJSON(w, http.StatusInternalServerError, map[string]string{responseCodeKey: "SETUP_FAILED"})
 	default:
 		writeJSON(w, http.StatusCreated, map[string]string{"status": "configured"})
