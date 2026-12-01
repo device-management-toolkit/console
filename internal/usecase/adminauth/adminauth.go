@@ -125,6 +125,8 @@ func (u *UseCase) Valid(tag string) bool {
 
 	storedHash, err := u.keyring.GetKeyValue(secrets.KeyringAdminPasswordKey)
 	if err != nil {
+		u.l.Error(err, "adminauth - Valid - read password hash")
+
 		return false
 	}
 

@@ -113,14 +113,8 @@ func (lr LoginRoute) handleBasicAuth(creds dto.Credentials, c *gin.Context) {
 
 	if lr.AdminAuth != nil {
 		tag, err := lr.AdminAuth.Authenticate(creds.Username, creds.Password)
-
-		switch {
-		case errors.Is(err, adminauth.ErrStorageUnavailable):
-			c.JSON(http.StatusInternalServerError, gin.H{errorKey: storageUnavailableMessage})
-
-			return
-		case err != nil:
-			c.JSON(http.StatusUnauthorized, gin.H{errorKey: loginFailureError, messageKey: incorrectCredentialsMessage})
+		if err != nil {
+			ErrorResponse(c, err)
 
 			return
 		}
