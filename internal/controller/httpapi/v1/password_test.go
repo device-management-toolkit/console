@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -168,6 +169,31 @@ func TestChangePasswordRejectsReuse(t *testing.T) {
 	w := changePassword(t, engine, token, testNewAdminPass, testNewAdminPass, testNewAdminPass)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Contains(t, w.Body.String(), "must differ")
+}
+
+// rpc-go package tokens carry only exp and the cred tag (packaging.mintToken).
+//
+//nolint:paralleltest // shared global config.ConsoleConfig
+func TestPackageTokenAcceptedUntilPasswordChange(t *testing.T) {
+	engine, keyring := newKeyringTestEngine(t)
+
+	tag, err := adminauth.New(keyring, config.ConsoleConfig.JWTKey, logger.New("error")).Tag()
+	require.NoError(t, err)
+
+	packageToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"exp":                     time.Now().Add(time.Hour).Unix(),
+		adminauth.CredentialClaim: tag,
+	}).SignedString([]byte(config.ConsoleConfig.JWTKey))
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusOK, get(t, engine, withBearer(packageToken)).Code,
+		"a package token must authenticate in keyring mode")
+
+	token, _ := login(t, engine)
+	require.Equal(t, http.StatusOK, changePassword(t, engine, token, testAdminPass, testNewAdminPass, testNewAdminPass).Code)
+
+	require.Equal(t, http.StatusUnauthorized, get(t, engine, withBearer(packageToken)).Code,
+		"a password change must revoke package tokens")
 }
 
 //nolint:paralleltest // shared global config.ConsoleConfig
