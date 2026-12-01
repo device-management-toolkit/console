@@ -46,6 +46,20 @@ type Service struct {
 	cfg        *config.Config
 	l          logger.Interface
 	githubBase string
+	tags       CredentialTagger
+}
+
+// CredentialTagger returns the tag that binds a token to the stored administrator
+// password. It is set only for the standalone keyring backend.
+type CredentialTagger interface {
+	Tag() (string, error)
+}
+
+// WithCredentialTags binds minted auth tokens to the stored administrator password.
+func (s *Service) WithCredentialTags(t CredentialTagger) *Service {
+	s.tags = t
+
+	return s
 }
 
 // New constructs a Service with the default GitHub API base URL.
@@ -277,7 +291,18 @@ func (s *Service) buildConfigInputs(req dto.PackageRequest, tenantID string) (co
 			return configInputs{}, ttlErr
 		}
 
-		tok, mintErr := mintToken(s.cfg.JWTKey, ttl)
+		var credentialTag string
+
+		if s.tags != nil {
+			tag, tagErr := s.tags.Tag()
+			if tagErr != nil {
+				return configInputs{}, fmt.Errorf("credential tag: %w", tagErr)
+			}
+
+			credentialTag = tag
+		}
+
+		tok, mintErr := mintToken(s.cfg.JWTKey, credentialTag, ttl)
 		if mintErr != nil {
 			return configInputs{}, fmt.Errorf("mint token: %w", mintErr)
 		}

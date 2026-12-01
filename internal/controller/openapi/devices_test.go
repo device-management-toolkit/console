@@ -77,7 +77,7 @@ func TestRegisterDeviceRoutes_PasswordChangeContract(t *testing.T) {
 	require.NotEmpty(t, operation.Security)
 	require.NotEmpty(t, operation.RequestBody)
 
-	for _, status := range []string{"200", "400", "401", "500"} {
+	for _, status := range []string{"200", "400", "401", "404", "500"} {
 		require.Contains(t, operation.Responses, status)
 	}
 

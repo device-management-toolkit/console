@@ -3,6 +3,7 @@ package v1
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
+	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/secrets"
 )
 
@@ -62,7 +65,7 @@ func newKeyringTestEngine(t *testing.T) (*gin.Engine, memoryKeyring) {
 
 	config.ConsoleConfig = cfg
 
-	route := LoginRoute{Config: cfg, Keyring: keyring}
+	route := LoginRoute{Config: cfg, AdminAuth: adminauth.New(keyring, cfg.JWTKey, logger.New("error"))}
 
 	engine := gin.New()
 	engine.POST(testAuthorizeURL, route.Login)
@@ -169,18 +172,6 @@ func TestChangePasswordRejectsReuse(t *testing.T) {
 
 //nolint:paralleltest // shared global config.ConsoleConfig
 func TestOtherBackendsKeepOriginalBehavior(t *testing.T) {
-	prev := config.ConsoleConfig
-
-	t.Cleanup(func() { config.ConsoleConfig = prev })
-
-	for _, cfg := range []*config.Config{
-		{Auth: config.Auth{SecretBackend: "config"}},
-		{Auth: config.Auth{SecretBackend: "keyring", Disabled: true}},
-	} {
-		config.ConsoleConfig = cfg
-		require.Nil(t, NewLoginRoute(cfg).Keyring, "password change must not be enabled for %+v", cfg.Auth)
-	}
-
 	cfg := cookieAuthTestConfig(t)
 	cfg.SecretBackend = "config"
 	cfg.AdminPassword = testAdminPass
@@ -223,4 +214,34 @@ func mapKeys(m jwt.MapClaims) []string {
 	}
 
 	return keys
+}
+
+// failingKeyring reads and writes fail, as with a locked or unavailable keyring.
+type failingKeyring struct{ memoryKeyring }
+
+var errKeyringLocked = errors.New("keyring locked")
+
+func (failingKeyring) GetKeyValue(string) (string, error) { return "", errKeyringLocked }
+func (failingKeyring) SetKeyValue(string, string) error   { return errKeyringLocked }
+
+//nolint:paralleltest // shared global config.ConsoleConfig
+func TestKeyringFailuresAreStorageErrorsNotBadCredentials(t *testing.T) {
+	cfg := cookieAuthTestConfig(t)
+	prev := config.ConsoleConfig
+
+	t.Cleanup(func() { config.ConsoleConfig = prev })
+
+	config.ConsoleConfig = cfg
+
+	route := LoginRoute{Config: cfg, AdminAuth: adminauth.New(failingKeyring{}, cfg.JWTKey, logger.New("error"))}
+
+	engine := gin.New()
+	engine.POST(testAuthorizeURL, route.Login)
+	engine.POST(testPasswordURL, route.ChangePassword)
+
+	require.Equal(t, http.StatusInternalServerError, loginStatus(t, engine, testAdminPass))
+
+	w := changePassword(t, engine, "", testAdminPass, testNewAdminPass, testNewAdminPass)
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	require.NotContains(t, w.Body.String(), errKeyringLocked.Error(), "the cause is logged, not returned")
 }

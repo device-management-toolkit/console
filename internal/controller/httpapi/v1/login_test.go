@@ -379,7 +379,7 @@ func TestNewLoginRoute(t *testing.T) {
 	t.Run("no ClientID returns route with nil Verifier", func(t *testing.T) {
 		config.ConsoleConfig = &config.Config{}
 
-		lr := NewLoginRoute(&config.Config{})
+		lr := NewLoginRoute(&config.Config{}, nil)
 
 		require.NotNil(t, lr)
 		require.Nil(t, lr.Verifier)
@@ -393,7 +393,7 @@ func TestNewLoginRoute(t *testing.T) {
 		config.ConsoleConfig.Issuer = srv.URL
 		config.ConsoleConfig.TLSSkipVerify = true
 
-		lr := NewLoginRoute(&config.Config{})
+		lr := NewLoginRoute(&config.Config{}, nil)
 
 		require.NotNil(t, lr, "expected provider discovery to succeed with TLSSkipVerify=true")
 		require.NotNil(t, lr.Verifier)
@@ -407,7 +407,7 @@ func TestNewLoginRoute(t *testing.T) {
 		config.ConsoleConfig.Issuer = srv.URL
 		config.ConsoleConfig.TLSSkipVerify = false
 
-		lr := NewLoginRoute(&config.Config{})
+		lr := NewLoginRoute(&config.Config{}, nil)
 
 		require.Nil(t, lr, "expected provider discovery to fail against self-signed cert without skip verify")
 	})

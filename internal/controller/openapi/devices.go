@@ -43,11 +43,13 @@ func (f *FuegoAdapter) registerDeviceAuthRoutes() {
 			"lowercase letter, an uppercase letter, a digit, and a symbol. Registered only for standalone "+
 			"authentication with AUTH_SECRET_BACKEND=keyring; the new password is stored as a PBKDF2 hash in the "+
 			"OS keyring. Config-backed passwords are unchanged and must be updated in the deployment "+
-			"configuration. A successful change revokes all previously issued standalone access tokens across "+
-			"clients and restarts."),
+			"configuration; this route is then not registered and returns 404. A successful change revokes all "+
+			"previously issued tokens across clients and restarts: login tokens, device redirection tokens "+
+			"(KVM, SOL, IDER), and RPC package auth tokens."),
 		protectedRouteOptions(),
 		fuego.OptionAddResponse(http.StatusBadRequest, "Invalid password or confirmation", fuego.Response{Type: ErrorResponse{}}),
 		fuego.OptionAddResponse(http.StatusUnauthorized, "Invalid session or current password", fuego.Response{Type: ErrorResponse{}}),
+		fuego.OptionAddResponse(http.StatusNotFound, "Not available: Console is not using standalone keyring authentication", fuego.Response{Type: ErrorResponse{}}),
 		fuego.OptionAddResponse(http.StatusInternalServerError, "Password storage failed", fuego.Response{Type: ErrorResponse{}}),
 	)
 

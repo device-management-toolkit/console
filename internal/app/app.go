@@ -54,6 +54,7 @@ func Run(cfg *config.Config, log logger.Interface) {
 
 	// Use case
 	usecases := usecase.NewUseCases(repos, log, CertStore)
+	usecases.AdminAuth = newAdminAuth(cfg, log)
 
 	handler := setupHTTPHandler(cfg, log, usecases)
 
@@ -111,7 +112,7 @@ func setupHTTPHandler(cfg *config.Config, log logger.Interface, usecases *usecas
 		EnableCompression: cfg.WSCompression,
 	}
 
-	wsv1.RegisterRoutes(handler, log, usecases.Devices, upgrader)
+	wsv1.RegisterRoutes(handler, log, usecases.Devices, upgrader, usecases.AdminAuth)
 
 	return handler
 }

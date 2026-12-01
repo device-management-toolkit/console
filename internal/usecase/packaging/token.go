@@ -49,11 +49,23 @@ func resolveTokenTTL(requested string, maxTTL time.Duration) (time.Duration, err
 	return ttl, nil
 }
 
+// tokenClaims is the expiry plus the optional credential binding.
+type tokenClaims struct {
+	jwt.RegisteredClaims
+	Cred string `json:"cred,omitempty"`
+}
+
 // mintToken issues an HS256 JWT signed with the given key, mirroring the
 // login route's token issuance. rpc-go uses this as its bearer auth-token.
-func mintToken(jwtKey string, ttl time.Duration) (string, error) {
-	claims := jwt.RegisteredClaims{
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
+//
+// credentialTag, when set, binds the token to the stored administrator password
+// (keyring mode), so a password change revokes it like a login token.
+func mintToken(jwtKey, credentialTag string, ttl time.Duration) (string, error) {
+	claims := tokenClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
+		},
+		Cred: credentialTag,
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
