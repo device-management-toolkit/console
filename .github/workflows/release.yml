@@ -80,7 +80,7 @@ jobs:
         with:
           persist-credentials: false
           repository: device-management-toolkit/sample-web-ui
-          ref: main
+          ref: efa45b252fa6191ace2c6a5bd586d2655863681e # v4.7.3
           path: ./temp
 
       - name: Use Node.js 26.x
@@ -204,7 +204,7 @@ jobs:
         with:
           persist-credentials: false
           repository: device-management-toolkit/sample-web-ui
-          ref: main
+          ref: efa45b252fa6191ace2c6a5bd586d2655863681e # v4.7.3
           path: ./temp
 
       - name: Generate Go Licenses
