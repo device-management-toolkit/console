@@ -62,6 +62,21 @@ func (s *Service) WithCredentialTags(t CredentialTagger) *Service {
 	return s
 }
 
+// credentialTag returns the credential binding for minted tokens, or "" when
+// no tagger is set (every backend except standalone keyring).
+func (s *Service) credentialTag() (string, error) {
+	if s.tags == nil {
+		return "", nil
+	}
+
+	tag, err := s.tags.Tag()
+	if err != nil {
+		return "", fmt.Errorf("credential tag: %w", err)
+	}
+
+	return tag, nil
+}
+
 // New constructs a Service with the default GitHub API base URL.
 func New(cfg *config.Config, l logger.Interface) *Service {
 	return &Service{
@@ -291,15 +306,9 @@ func (s *Service) buildConfigInputs(req dto.PackageRequest, tenantID string) (co
 			return configInputs{}, ttlErr
 		}
 
-		var credentialTag string
-
-		if s.tags != nil {
-			tag, tagErr := s.tags.Tag()
-			if tagErr != nil {
-				return configInputs{}, fmt.Errorf("credential tag: %w", tagErr)
-			}
-
-			credentialTag = tag
+		credentialTag, tagErr := s.credentialTag()
+		if tagErr != nil {
+			return configInputs{}, tagErr
 		}
 
 		tok, mintErr := mintToken(s.cfg.JWTKey, credentialTag, ttl)

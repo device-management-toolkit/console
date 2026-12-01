@@ -485,7 +485,7 @@ func (s stubAdminAuth) Valid(string) bool { return s.valid }
 
 // TestWebSocketHandlerRejectsTokensFromBeforePasswordChange covers keyring mode,
 // where a redirection token must still match the stored password.
-func TestWebSocketHandlerRejectsTokensFromBeforePasswordChange(t *testing.T) { //nolint:paralleltest // shared config
+func TestWebSocketHandlerRejectsTokensFromBeforePasswordChange(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	t.Cleanup(ctrl.Finish)
 
