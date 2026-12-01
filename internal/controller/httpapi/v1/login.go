@@ -273,25 +273,19 @@ func (lr LoginRoute) verifyToken(c *gin.Context, tokenString string) bool {
 // the current one. Registered only when AdminAuth is set.
 func (lr LoginRoute) ChangePassword(c *gin.Context) {
 	var req dto.PasswordChangeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{errorKey: "invalid request"})
+	if err := BindJSON(c, &req); err != nil {
+		ErrorResponse(c, err)
 
 		return
 	}
 
-	err := lr.AdminAuth.ChangePassword(req.CurrentPassword, req.NewPassword, req.ConfirmPassword)
+	if err := lr.AdminAuth.ChangePassword(req.CurrentPassword, req.NewPassword, req.ConfirmPassword); err != nil {
+		ErrorResponse(c, err)
 
-	switch {
-	case err == nil:
-		c.JSON(http.StatusOK, dto.PasswordChangeResponse{Message: "password changed"})
-	case errors.Is(err, adminauth.ErrInvalidCredentials):
-		c.JSON(http.StatusUnauthorized, gin.H{errorKey: loginFailureError, messageKey: incorrectCredentialsMessage})
-	case errors.Is(err, adminauth.ErrStorageUnavailable):
-		c.JSON(http.StatusInternalServerError, gin.H{errorKey: storageUnavailableMessage})
-	default:
-		// Field, confirmation, policy and reuse errors are safe to show.
-		c.JSON(http.StatusBadRequest, gin.H{errorKey: err.Error()})
+		return
 	}
+
+	c.JSON(http.StatusOK, dto.PasswordChangeResponse{Message: "password changed"})
 }
 
 // cookieAuthEnabled reports whether session cookies are in use. An unconfigured
