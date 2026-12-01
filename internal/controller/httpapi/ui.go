@@ -102,6 +102,13 @@ func spaFallback(staticFiles fs.FS) gin.HandlerFunc {
 			return
 		}
 
+		// Unknown API routes are not client-side routes; answer 404 as the noui build does.
+		if strings.HasPrefix(path, "/api/") {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Not Found"})
+
+			return
+		}
+
 		c.FileFromFS("./", http.FS(staticFiles))
 	}
 }
