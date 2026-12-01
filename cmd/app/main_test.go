@@ -31,7 +31,7 @@ type mockCredentialStore struct {
 	deletedKeys []string
 }
 
-func TestLogSetupURLOnlyWhenUIUnavailable(t *testing.T) {
+func TestLogSetupURL(t *testing.T) {
 	var output bytes.Buffer
 
 	originalOutput := log.Writer()
@@ -45,22 +45,24 @@ func TestLogSetupURLOnlyWhenUIUnavailable(t *testing.T) {
 	})
 	t.Setenv("NO_COLOR", "1")
 
-	// Interactive terminal: same line as before, token included for copy/paste.
+	// Interactive terminal: the URL and token are printed in every build, so a
+	// host without a browser (for example over SSH) can still complete setup.
 	logWriterIsTerminal = func() bool { return true }
 
-	logSetupURLIfUIUnavailable("https://localhost:44283", "one-time-token", false)
-	assert.Contains(t, output.String(), "Headless setup URL (one-time token expires in 10 minutes): https://localhost:44283/setup#one-time-token")
+	logSetupURL("https://localhost:44283", "one-time-token")
+	assert.Contains(t, output.String(), "Setup URL (one-time token expires in 10 minutes): https://localhost:44283/setup#one-time-token")
+	assert.Contains(t, output.String(), "If the setup page asks for a token, enter: one-time-token")
 
 	output.Reset()
-	logSetupURLIfUIUnavailable("https://localhost:44283", "one-time-token", true)
-	assert.Empty(t, output.String())
+	logSetupURL("https://localhost:44283", "")
+	assert.Empty(t, output.String(), "nothing to print once setup has completed")
 
 	// Redirected output (file, pipe, journal): the token must not be written.
 	logWriterIsTerminal = func() bool { return false }
 
-	logSetupURLIfUIUnavailable("https://localhost:44283", "one-time-token", false)
+	logSetupURL("https://localhost:44283", "one-time-token")
 	assert.NotContains(t, output.String(), "one-time-token")
-	assert.Contains(t, output.String(), "https://localhost:44283/setup/redirect")
+	assert.Contains(t, output.String(), "interactive terminal")
 }
 
 func TestSetupURLLogMessageCanBeColored(t *testing.T) {
@@ -68,7 +70,7 @@ func TestSetupURLLogMessageCanBeColored(t *testing.T) {
 
 	message := setupURLLogMessage("https://localhost:44283", "one-time-token", true)
 
-	assert.Contains(t, message, "\033[1;36mHeadless setup URL\033[0m")
+	assert.Contains(t, message, "\033[1;36mSetup URL\033[0m")
 	assert.Contains(t, message, "\033[1;33mhttps://localhost:44283/setup#one-time-token\033[0m")
 }
 

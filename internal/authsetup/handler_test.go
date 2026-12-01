@@ -35,7 +35,7 @@ func TestHandlerRejectsNonLoopbackRequests(t *testing.T) {
 	manager, _ := newTestManager(t)
 	handler := NewHandler(manager, logger.New("error"))
 
-	for _, path := range []string{setupStatusPath, SetupRedirectPath} {
+	for _, path := range []string{setupStatusPath, setupPath} {
 		w := serve(handler, http.MethodGet, path, "192.0.2.10:5000", "", "")
 		require.Equal(t, http.StatusForbidden, w.Code, path)
 		require.Contains(t, w.Body.String(), codeLocalOnly)
@@ -45,23 +45,19 @@ func TestHandlerRejectsNonLoopbackRequests(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, w.Code, "non-loopback Origin must be rejected")
 }
 
-func TestHandlerRedirectAndSetup(t *testing.T) {
+func TestHandlerSetup(t *testing.T) {
 	t.Parallel()
 
 	manager, _ := newTestManager(t)
 	handler := NewHandler(manager, logger.New("error"))
 	token := manager.SetupToken()
 
-	w := serve(handler, http.MethodGet, SetupRedirectPath, "127.0.0.1:5000", "", "")
-	require.Equal(t, http.StatusFound, w.Code)
-	require.Equal(t, setupPagePath+"#"+token, w.Header().Get("Location"))
-
 	body := `{"token":"` + token + `","username":"admin","password":"` + testPassword + `","confirmPassword":"` + testPassword + `"}`
 	require.Equal(t, http.StatusCreated, serve(handler, http.MethodPost, setupPath, "127.0.0.1:5000", "", body).Code)
-	require.Equal(t, http.StatusConflict, serve(handler, http.MethodPost, setupPath, "127.0.0.1:5000", "", body).Code)
+	require.Equal(t, http.StatusConflict, serve(handler, http.MethodPost, setupPath, "[::1]:5000", "", body).Code)
 
-	w = serve(handler, http.MethodGet, SetupRedirectPath, "[::1]:5000", "", "")
-	require.Equal(t, setupPagePath, w.Header().Get("Location"), "no token after setup")
+	require.Equal(t, http.StatusNotFound, serve(handler, http.MethodGet, "/setup/redirect", "127.0.0.1:5000", "", "").Code,
+		"no endpoint hands out the setup token")
 }
 
 func TestHandlerMethodsAndErrors(t *testing.T) {
@@ -86,7 +82,6 @@ func TestHandlerMethodsAndErrors(t *testing.T) {
 		{"status wrong method", http.MethodPost, setupStatusPath, "", http.StatusMethodNotAllowed, ""},
 		{"setup preflight", http.MethodOptions, setupPath, "", http.StatusNoContent, ""},
 		{"setup wrong method", http.MethodGet, setupPath, "", http.StatusMethodNotAllowed, ""},
-		{"redirect wrong method", http.MethodPost, SetupRedirectPath, "", http.StatusMethodNotAllowed, ""},
 		{"malformed JSON", http.MethodPost, setupPath, "{", http.StatusBadRequest, "INVALID_REQUEST"},
 		{"weak password", http.MethodPost, setupPath, setupBody(token, "weak"), http.StatusBadRequest, "INVALID_CREDENTIALS"},
 		{"wrong token", http.MethodPost, setupPath, setupBody("nope", testPassword), http.StatusUnauthorized, "INVALID_SETUP_TOKEN"},

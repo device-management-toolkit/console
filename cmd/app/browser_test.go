@@ -275,7 +275,7 @@ func TestLaunchBrowserBracketedIPv6LoopbackStrippedThenRewrapped(t *testing.T) {
 	mockCmdExecutor.AssertExpectations(t)
 }
 
-func TestLaunchBrowserSetupOpensTokenFreeRedirect(t *testing.T) { //nolint:paralleltest // cannot have simultaneous tests modifying executor.
+func TestLaunchBrowserSetupOpensTokenFreePage(t *testing.T) { //nolint:paralleltest // cannot have simultaneous tests modifying executor.
 	mockCmdExecutor := new(MockCommandExecutor)
 	original := cmdExecutor
 
@@ -290,9 +290,9 @@ func TestLaunchBrowserSetupOpensTokenFreeRedirect(t *testing.T) { //nolint:paral
 		},
 	}
 
-	// The token must never reach the browser's process arguments; the setup
-	// listener adds it server-side in the /setup/redirect response.
-	cmd, args := expectedOpenBrowserArgs("https://localhost:12345/setup/redirect")
+	// The token must never reach the browser's process arguments; the page
+	// asks for the token printed on the terminal.
+	cmd, args := expectedOpenBrowserArgs("https://localhost:12345/setup")
 	mockCmdExecutor.On("Execute", cmd, args).Return(nil)
 
 	launchBrowser(cfg)

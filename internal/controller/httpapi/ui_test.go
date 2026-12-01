@@ -231,7 +231,6 @@ func TestNewLocalSetupHandlerServesSetupRoutes(t *testing.T) {
 
 	for path, want := range map[string]int{
 		"/api/v1/auth/setup/status": http.StatusOK,
-		authsetup.SetupRedirectPath: http.StatusFound,
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, http.NoBody)
 		req.RemoteAddr = "127.0.0.1:5000"

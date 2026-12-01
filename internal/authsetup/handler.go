@@ -18,11 +18,10 @@ const (
 	responseCodeKey = "code"
 	codeLocalOnly   = "SETUP_LOCAL_ONLY"
 
-	// SetupRedirectPath is the token-free URL that the browser launcher and tray
-	// open. The token never appears in a process argument; it is only added
-	// server-side in this loopback-only redirect's Location fragment.
-	SetupRedirectPath = "/setup/redirect"
-	setupPagePath     = "/setup"
+	// SetupPagePath is the token-free setup page that the browser launcher and
+	// tray open. The page asks for the token Console printed on its terminal,
+	// so the token never appears in a process argument or an HTTP response.
+	SetupPagePath = "/setup"
 )
 
 type setupRequest struct {
@@ -38,7 +37,6 @@ func NewHandler(manager *Manager, l logger.Interface) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(setupStatusPath, handleSetupStatus(manager, l))
 	mux.HandleFunc(setupPath, handleSetup(manager, l))
-	mux.HandleFunc(SetupRedirectPath, handleSetupRedirect(manager))
 
 	return mux
 }
@@ -70,35 +68,6 @@ func handleSetupStatus(manager *Manager, l logger.Interface) http.HandlerFunc {
 		}
 
 		writeJSON(w, http.StatusOK, map[string]bool{"setupRequired": setupRequired})
-	}
-}
-
-// handleSetupRedirect sends a local browser to the setup page with the pending
-// one-time token in the URL fragment, which browsers never send back to the
-// server and the UI clears on load. Once setup has completed it redirects to
-// the setup page without a token.
-func handleSetupRedirect(manager *Manager) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !remoteIsLoopback(r.RemoteAddr) {
-			writeJSON(w, http.StatusForbidden, map[string]string{responseCodeKey: codeLocalOnly})
-
-			return
-		}
-
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-
-			return
-		}
-
-		location := setupPagePath
-		if token := manager.SetupToken(); token != "" {
-			location += "#" + url.QueryEscape(token)
-		}
-
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		http.Redirect(w, r, location, http.StatusFound)
 	}
 }
 

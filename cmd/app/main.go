@@ -104,7 +104,7 @@ func main() {
 	if trayBuildEnabled && config.TrayMode {
 		runWithTray(cfg, l, setup)
 	} else {
-		logSetupURLIfUIUnavailable(cfg.SetupAPIBase, setupToken(setup), httpapi.HasUI())
+		logSetupURL(cfg.SetupAPIBase, setupToken(setup))
 		handleDebugMode(cfg, l)
 		runAppFunc(cfg, l, setup)
 	}
@@ -142,16 +142,15 @@ func setupToken(setup *app.FirstRunSetup) string {
 	return setup.Manager.SetupToken()
 }
 
-// setupPageURL returns the token-free loopback URL that opens the setup page
-// while first-run setup is pending. The setup listener redirects it to the
-// token-bearing page server-side, so the token never appears in the launched
-// browser's (or tray's) process arguments.
+// setupPageURL returns the token-free loopback setup page while first-run
+// setup is pending. The page asks for the token printed on the terminal, so
+// the token never appears in the launched browser's (or tray's) arguments.
 func setupPageURL(cfg *config.Config) string {
 	if cfg.SetupAPIBase == "" {
 		return ""
 	}
 
-	return cfg.SetupAPIBase + authsetup.SetupRedirectPath
+	return cfg.SetupAPIBase + authsetup.SetupPagePath
 }
 
 // logWriterIsTerminal reports whether log output goes to an interactive
@@ -167,16 +166,18 @@ var logWriterIsTerminal = func() bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-func logSetupURLIfUIUnavailable(setupAPIBase, token string, uiAvailable bool) {
-	if uiAvailable || setupAPIBase == "" || token == "" {
+// logSetupURL prints the setup URL and token while first-run setup is pending,
+// in every build: the browser and tray open the setup page without the token,
+// and a host without a browser needs the URL too.
+func logSetupURL(setupAPIBase, token string) {
+	if setupAPIBase == "" || token == "" {
 		return
 	}
 
 	// The token must never reach a file. When output is redirected (log file,
-	// pipe, service journal), print only how to fetch it from the loopback
-	// redirect instead.
+	// pipe, service journal), say where to get it instead.
 	if !logWriterIsTerminal() {
-		log.Print(setupRedirectHintMessage(setupAPIBase))
+		log.Print(setupTerminalRequiredMessage)
 
 		return
 	}
@@ -184,17 +185,17 @@ func logSetupURLIfUIUnavailable(setupAPIBase, token string, uiAvailable bool) {
 	log.Print(setupURLLogMessage(setupAPIBase, token, os.Getenv("NO_COLOR") == ""))
 }
 
-func setupRedirectHintMessage(setupAPIBase string) string {
-	return fmt.Sprintf("Headless setup required (one-time token expires in 10 minutes). The token is not written to logs; "+
-		"on this host run: curl -sk -o /dev/null -w '%%{redirect_url}\\n' %s%s", setupAPIBase, authsetup.SetupRedirectPath)
-}
+const setupTerminalRequiredMessage = "First-run administrator setup is pending. The one-time setup token is shown only " +
+	"on an interactive terminal and is never written to logs; run Console from a terminal to complete setup."
 
 func setupURLLogMessage(setupAPIBase, token string, color bool) string {
 	if color {
-		return fmt.Sprintf("\033[1;36mHeadless setup URL\033[0m (one-time token expires in 10 minutes): \033[1;33m%s/setup#%s\033[0m", setupAPIBase, token)
+		return fmt.Sprintf("\033[1;36mSetup URL\033[0m (one-time token expires in 10 minutes): \033[1;33m%s%s#%s\033[0m\n"+
+			"If the setup page asks for a token, enter: \033[1;33m%s\033[0m", setupAPIBase, authsetup.SetupPagePath, token, token)
 	}
 
-	return fmt.Sprintf("Headless setup URL (one-time token expires in 10 minutes): %s/setup#%s", setupAPIBase, token)
+	return fmt.Sprintf("Setup URL (one-time token expires in 10 minutes): %s%s#%s\n"+
+		"If the setup page asks for a token, enter: %s", setupAPIBase, authsetup.SetupPagePath, token, token)
 }
 
 func setupCIRACertificates(cfg *config.Config, secretsClient security.Storager) error {

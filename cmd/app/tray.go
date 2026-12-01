@@ -12,7 +12,6 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/app"
-	"github.com/device-management-toolkit/console/internal/controller/httpapi"
 	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/tray"
 )
@@ -56,7 +55,7 @@ func runWithTray(cfg *config.Config, l logger.Interface, setup *app.FirstRunSetu
 
 	// Logged here, not in main: the setup token lives only in memory, so only
 	// the process that serves setup (the relaunched child) can print a valid URL.
-	logSetupURLIfUIUnavailable(cfg.SetupAPIBase, setupToken(setup), httpapi.HasUI())
+	logSetupURL(cfg.SetupAPIBase, setupToken(setup))
 
 	trayManager := tray.New(tray.Config{
 		AppName:  "DMT Console",

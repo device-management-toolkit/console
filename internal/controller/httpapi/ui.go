@@ -37,7 +37,6 @@ func NewLocalSetupHandler(cfg *config.Config, l logger.Interface, manager *auths
 	setupAPI := authsetup.NewHandler(manager, l)
 	handler.Any("/api/v1/auth/setup", gin.WrapH(setupAPI))
 	handler.Any("/api/v1/auth/setup/status", gin.WrapH(setupAPI))
-	handler.Any(authsetup.SetupRedirectPath, gin.WrapH(setupAPI))
 	setupUIRoutes(handler, l, cfg)
 
 	return handler
