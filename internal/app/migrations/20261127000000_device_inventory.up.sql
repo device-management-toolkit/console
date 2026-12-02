@@ -15,3 +15,6 @@ ALTER TABLE devices ADD COLUMN sortdnssuffix TEXT;
 CREATE INDEX devices_skutype_idx ON devices (tenantid, skutype /* inventory sort collation */, guid /* inventory sort collation */);
 CREATE INDEX devices_fwversionsort_idx ON devices (tenantid, fwversionsort /* inventory sort collation */, guid /* inventory sort collation */);
 CREATE INDEX devices_activationtype_idx ON devices (tenantid, activationtype /* inventory sort collation */, guid /* inventory sort collation */);
+
+-- Completed rows leave this index as their inventory is backfilled.
+CREATE INDEX devices_inventory_pending_idx ON devices (skutype) WHERE skutype IS NULL;

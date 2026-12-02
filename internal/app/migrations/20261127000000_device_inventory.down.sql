@@ -1,3 +1,4 @@
+DROP INDEX devices_inventory_pending_idx;
 DROP INDEX devices_skutype_idx;
 DROP INDEX devices_fwversionsort_idx;
 DROP INDEX devices_activationtype_idx;

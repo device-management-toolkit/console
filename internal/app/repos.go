@@ -14,14 +14,8 @@ import (
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
 
-// mongoStartupTimeout caps connect+ping+index-ensure so an unreachable Mongo
-// fails fast instead of waiting on the driver's default server-selection timeout.
-const mongoStartupTimeout = 30 * time.Second
-
-// mongoShutdownTimeout caps how long the Mongo client gets to disconnect
-// gracefully. Without it, an unreachable server would block the process
-// from exiting indefinitely.
-const mongoShutdownTimeout = 5 * time.Second
+// mongoConnectTimeout keeps server selection and the initial ping bounded.
+const mongoConnectTimeout = 30 * time.Second
 
 // Supported values for config.DB.Provider.
 // Empty defaults to sqlite so `go run` with no config still works.
@@ -32,8 +26,9 @@ const (
 )
 
 var (
-	errUnsupportedProvider = errors.New("unsupported db.provider")
-	errDBURLRequired       = errors.New("DB_URL required")
+	errUnsupportedProvider   = errors.New("unsupported db.provider")
+	errDBURLRequired         = errors.New("DB_URL required")
+	errMongoMigrationTimeout = errors.New("DB_MONGO_MIGRATION_TIMEOUT must be non-negative")
 )
 
 // buildRepos dials the configured database and returns the repo bundle the
@@ -84,12 +79,31 @@ func buildMongoRepos(cfg *config.Config, log logger.Interface) (*usecase.Repos, 
 		return nil, fmt.Errorf("app.buildMongoRepos: %w for provider %q", errDBURLRequired, ProviderMongo)
 	}
 
-	startupCtx, cancel := context.WithTimeout(context.Background(), mongoStartupTimeout)
-	defer cancel()
+	migrationTimeout := cfg.MongoMigrationTimeout
+	if migrationTimeout < 0 {
+		return nil, errMongoMigrationTimeout
+	}
 
-	client, database, err := mongodb.Connect(startupCtx, cfg.DB.URL, log)
+	if migrationTimeout == 0 {
+		migrationTimeout = config.DefaultMongoMigrationTimeout
+	}
+
+	connectCtx, cancelConnect := context.WithTimeout(context.Background(), mongoConnectTimeout)
+	client, database, err := mongodb.Connect(connectCtx, cfg.DB.URL)
+
+	cancelConnect()
+
 	if err != nil {
 		return nil, fmt.Errorf("app.buildMongoRepos: %w", err)
+	}
+
+	migrationCtx, cancelMigration := context.WithTimeout(context.Background(), migrationTimeout)
+	defer cancelMigration()
+
+	if err := mongodb.Initialize(migrationCtx, database, log); err != nil {
+		_ = mongodb.Disconnect(client)
+
+		return nil, fmt.Errorf("app.buildMongoRepos: initialize MongoDB: %w", err)
 	}
 
 	return &usecase.Repos{
@@ -101,10 +115,7 @@ func buildMongoRepos(cfg *config.Config, log logger.Interface) (*usecase.Repos, 
 		CIRAConfigs:        mongodb.NewCIRARepo(database),
 		WirelessConfigs:    mongodb.NewWirelessRepo(database, log),
 		Closer: usecase.CloserFunc(func() error {
-			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), mongoShutdownTimeout)
-			defer shutdownCancel()
-
-			return client.Disconnect(shutdownCtx)
+			return mongodb.Disconnect(client)
 		}),
 	}, nil
 }

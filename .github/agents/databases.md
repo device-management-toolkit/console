@@ -26,7 +26,10 @@ docker compose down --remove-orphans         # stop everything
 MongoDB sits behind a Compose profile, so plain `docker compose up -d` will
 not start it. You must pass `--profile mongo`.
 
-Then set `DB_PROVIDER` (and `DB_URL` for Postgres) in your `.env`.
+Then set `DB_PROVIDER` and `DB_URL` in your `.env`. MongoDB has a 30-second
+connection and ping deadline. Index creation and data migrations start
+after the ping with a separate 10-minute budget. To increase it, set
+`DB_MONGO_MIGRATION_TIMEOUT` to a Go duration such as `30m`.
 
 ## Migrations
 
