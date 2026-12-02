@@ -126,8 +126,7 @@ func TestDeviceListTopZeroAndDefault(t *testing.T) {
 		name, suffix, body string
 		query              entity.DeviceListQuery
 	}{
-		{"zero with count", "?hostname=lab&%24top=0&%24count=true", `{"totalCount":2,"data":[]}`, entity.DeviceListQuery{Hostname: "lab", Count: true}},
-		{"zero without count", "?%24top=0", `[]`, entity.DeviceListQuery{}},
+		{"zero with order and count", "?%24orderby=hostname&%24top=0&%24count=true", `{"totalCount":2,"data":[]}`, entity.DeviceListQuery{Order: []entity.DeviceSort{{Field: "hostname"}}, Count: true}},
 		{"omitted top", "?hostname=lab&%24count=true", "", entity.DeviceListQuery{Hostname: "lab", Top: DefaultPageSize, Count: true}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

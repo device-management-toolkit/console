@@ -2946,7 +2946,7 @@
 							}
 						},
 						"url": {
-							"raw": "{{protocol}}://{{host}}/api/v1/devices?$top=10&$skip=0&$count=true",
+							"raw": "{{protocol}}://{{host}}/api/v1/devices?$top=0&$skip=0&$count=true",
 							"protocol": "{{protocol}}",
 							"host": [
 								"{{host}}"
@@ -2959,7 +2959,7 @@
 							"query": [
 								{
 									"key": "$top",
-									"value": "10"
+									"value": "0"
 								},
 								{
 									"key": "$skip",

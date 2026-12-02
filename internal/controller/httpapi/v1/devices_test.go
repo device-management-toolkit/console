@@ -168,6 +168,19 @@ func TestDevicesRoutes(t *testing.T) {
 			expectedCode: http.StatusOK,
 		},
 		{
+			name:   "get all devices - legacy zero top with count",
+			method: http.MethodGet,
+			url:    "/api/v1/devices?$top=0&$skip=1&$count=true",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().Get(context.Background(), 0, 1, "").Return([]dto.Device{{
+					GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname",
+				}}, nil)
+				device.EXPECT().GetCount(context.Background(), "").Return(1, nil)
+			},
+			response:     dto.DeviceCountResponse{Count: 1, Data: []dto.Device{{GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname"}}},
+			expectedCode: http.StatusOK,
+		},
+		{
 			name:   "get device by id",
 			method: http.MethodGet,
 			url:    "/api/v1/devices/123e4567-e89b-12d3-a456-426614174000",

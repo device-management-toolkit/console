@@ -140,7 +140,7 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 		return
 	}
 
-	if odata.Top == 0 || expandedDeviceQuery(query, odata.Count) {
+	if expandedDeviceQuery(query, odata) {
 		query.Top, query.Skip, query.Count = odata.Top, odata.Skip, odata.Count
 		items, count, err := dr.t.ListDevices(c.Request.Context(), middleware.TenantID(c), query)
 		dr.respondDeviceList(c, odata.Count, items, count, err)

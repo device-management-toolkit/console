@@ -76,9 +76,13 @@ func parseDeviceOrder(value string) ([]entity.DeviceSort, error) {
 	return order, nil
 }
 
-func expandedDeviceQuery(q entity.DeviceListQuery, count bool) bool {
+func expandedDeviceQuery(q entity.DeviceListQuery, odata OData) bool {
 	if q.Filter != nil || len(q.Order) > 0 {
 		return true
+	}
+
+	if odata.Top == 0 {
+		return false
 	}
 
 	legacy := 0
@@ -89,5 +93,5 @@ func expandedDeviceQuery(q entity.DeviceListQuery, count bool) bool {
 		}
 	}
 
-	return legacy > 1 || (count && legacy > 0)
+	return legacy > 1 || (odata.Count && legacy > 0)
 }
