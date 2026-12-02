@@ -12,6 +12,7 @@ package mocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	entity "github.com/device-management-toolkit/console/internal/entity"
 	dto "github.com/device-management-toolkit/console/internal/entity/dto/v1"
@@ -156,6 +157,21 @@ func (m *MockProfilesFeature) EXPECT() *MockProfilesFeatureMockRecorder {
 	return m.recorder
 }
 
+// ClaimExportKey mocks base method.
+func (m *MockProfilesFeature) ClaimExportKey(ctx context.Context, keyID, tenantID string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimExportKey", ctx, keyID, tenantID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimExportKey indicates an expected call of ClaimExportKey.
+func (mr *MockProfilesFeatureMockRecorder) ClaimExportKey(ctx, keyID, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimExportKey", reflect.TypeOf((*MockProfilesFeature)(nil).ClaimExportKey), ctx, keyID, tenantID)
+}
+
 // Delete mocks base method.
 func (m *MockProfilesFeature) Delete(ctx context.Context, profileName, tenantID string) error {
 	m.ctrl.T.Helper()
@@ -184,6 +200,23 @@ func (m *MockProfilesFeature) Export(ctx context.Context, profileName, domainNam
 func (mr *MockProfilesFeatureMockRecorder) Export(ctx, profileName, domainName, tenantID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Export", reflect.TypeOf((*MockProfilesFeature)(nil).Export), ctx, profileName, domainName, tenantID)
+}
+
+// ExportWithKeyID mocks base method.
+func (m *MockProfilesFeature) ExportWithKeyID(ctx context.Context, profileName, domainName, tenantID string) (string, string, time.Time, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ExportWithKeyID", ctx, profileName, domainName, tenantID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(string)
+	ret2, _ := ret[2].(time.Time)
+	ret3, _ := ret[3].(error)
+	return ret0, ret1, ret2, ret3
+}
+
+// ExportWithKeyID indicates an expected call of ExportWithKeyID.
+func (mr *MockProfilesFeatureMockRecorder) ExportWithKeyID(ctx, profileName, domainName, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExportWithKeyID", reflect.TypeOf((*MockProfilesFeature)(nil).ExportWithKeyID), ctx, profileName, domainName, tenantID)
 }
 
 // Get mocks base method.

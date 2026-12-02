@@ -61,6 +61,12 @@ Warning: Key Not Found, Generate new key? Y/N
 
 ---
 
+## TLS Behind a Reverse Proxy
+
+Console warns at startup when `tls.enabled` (`HTTP_TLS_ENABLED`) is false. This checks only whether the Console listener uses TLS; it cannot detect TLS terminated by a reverse proxy. If the proxy enforces HTTPS for clients and its connection to Console is protected from untrusted access, this warning is expected and can be ignored. Do not ignore it if clients can reach Console directly over an untrusted network.
+
+Profile exports are rate-limited by the direct network peer: 25 requests in a burst, then one additional request per second. Forwarded-IP headers are ignored because proxies are not configured as trusted, so clients behind the same reverse proxy share this limit. Rejected requests receive `429 Too Many Requests` and a `Retry-After` header.
+
 ## For Developers
 
 ### Development Environment

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v2"
 
@@ -34,6 +35,7 @@ type UseCase struct {
 	domains           domains.Feature
 	safeRequirements  security.Cryptor
 	disableCIRA       bool
+	exportKeys        *exportKeyStore
 }
 
 var (
@@ -41,6 +43,8 @@ var (
 	ErrDatabase        = repoerrors.DatabaseError{Console: consoleerrors.CreateConsoleError("ProfilesUseCase")}
 	ErrNotFound        = repoerrors.NotFoundError{Console: consoleerrors.CreateConsoleError("ProfilesUseCase")}
 	ErrNotValid        = dto.NotValidError{Console: consoleerrors.CreateConsoleError("ProfilesUseCase")}
+	// ErrExportKeyStoreFull indicates the in-memory store has no capacity for another export key.
+	ErrExportKeyStoreFull = errors.New("profile export key store is at capacity")
 
 	ErrAMTPasswordRequired  = errors.New("amtPassword is required when generateRandomPassword is false")
 	ErrMEBXPasswordRequired = errors.New("mebxPassword is required when activation is acmactivate and generateRandomMEBxPassword is false")
@@ -75,6 +79,7 @@ func New(r Repository, wifiConfig wificonfigs.Repository, w profilewificonfigs.F
 		domains:           d,
 		safeRequirements:  safeRequirements,
 		disableCIRA:       disableCIRA,
+		exportKeys:        newExportKeyStore(),
 	}
 }
 
@@ -291,14 +296,9 @@ func (uc *UseCase) BuildWirelessProfiles(ctx context.Context, wifiConfigs []dto.
 }
 
 func (uc *UseCase) BuildConfigurationObject(profileName string, data *entity.Profile, domainStuff *entity.Domain, wifiConfigs []config.WirelessProfile, cira *entity.CIRAConfig) config.Configuration {
-	if local.ConsoleConfig == nil {
-		local.ConsoleConfig = &local.Config{
-			EA: local.EA{
-				URL:      "",
-				Username: "",
-				Password: "",
-			},
-		}
+	consoleConfig := local.ConsoleConfig
+	if consoleConfig == nil {
+		consoleConfig = &local.Config{}
 	}
 
 	var provisioningCert string
@@ -372,9 +372,9 @@ func (uc *UseCase) BuildConfigurationObject(profileName string, data *entity.Pro
 				AllowNonTLS:          data.TLSMode == 2 || data.TLSMode == 4,
 			},
 			EnterpriseAssistant: config.EnterpriseAssistant{
-				URL:      local.ConsoleConfig.EA.URL,
-				Username: local.ConsoleConfig.Username,
-				Password: local.ConsoleConfig.Password,
+				URL:      consoleConfig.EA.URL,
+				Username: consoleConfig.Username,
+				Password: consoleConfig.Password,
 			},
 			AMTSpecific: config.AMTSpecific{
 				ControlMode:                data.Activation,
@@ -467,6 +467,34 @@ func (uc *UseCase) Export(ctx context.Context, profileName, domainName, tenantID
 	}
 
 	return encryptedYAML, encryptionKey, nil
+}
+
+// ExportWithKeyID exports the profile but withholds the key, which must be claimed once via ClaimExportKey.
+func (uc *UseCase) ExportWithKeyID(ctx context.Context, profileName, domainName, tenantID string) (encryptedYAML, keyID string, expiresAt time.Time, err error) {
+	encryptedYAML, key, err := uc.Export(ctx, profileName, domainName, tenantID)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+
+	keyID, expiresAt, err = uc.exportKeys.put(key, tenantID)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+
+	uc.log.Info("profile export key issued", "keyID", keyID, "tenantID", tenantID, "profileName", profileName)
+
+	return encryptedYAML, keyID, expiresAt, nil
+}
+
+func (uc *UseCase) ClaimExportKey(_ context.Context, keyID, tenantID string) (string, error) {
+	key, ok := uc.exportKeys.take(keyID, tenantID)
+	if !ok {
+		return "", ErrNotFound.WrapWithMessage("ClaimExportKey", "uc.exportKeys.take", "export key not found, expired, or already claimed")
+	}
+
+	uc.log.Info("profile export key claimed", "tenantID", tenantID)
+
+	return key, nil
 }
 
 func (uc *UseCase) Delete(ctx context.Context, profileName, tenantID string) error {

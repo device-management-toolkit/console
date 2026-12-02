@@ -978,9 +978,8 @@ func TestBuildWirelessProfiles(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Mutates local.ConsoleConfig, which other tests read.
 func TestBuildConfigurationObject(t *testing.T) {
-	t.Parallel()
-
 	originalConfig := local.ConsoleConfig
 
 	t.Cleanup(func() {
@@ -1241,8 +1240,6 @@ func TestBuildConfigurationObject(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
 			useCase := profiles.New(nil, nil, nil, nil, nil, nil, nil, nil, false)
 
 			result := useCase.BuildConfigurationObject(tc.profile.ProfileName, tc.profile, tc.domain, tc.wifi, tc.cira)
@@ -1411,6 +1408,51 @@ func TestExportRejectsCIRAProfileWhenCIRADisabled(t *testing.T) {
 	_, _, err := useCase.Export(context.Background(), "p1", "", "tenant-id-456")
 
 	require.ErrorIs(t, err, profiles.ErrCIRADisabled)
+}
+
+func TestExportWithKeyIDThenClaimExportKey(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo, _, profileWiFi := profilesTest(t)
+
+	repo.EXPECT().
+		GetByName(context.Background(), "p1", "tenant-id-456").
+		Return(&entity.Profile{ProfileName: "p1", TenantID: "tenant-id-456", Activation: "ccmactivate"}, nil)
+	profileWiFi.EXPECT().
+		GetByProfileName(context.Background(), "p1", "tenant-id-456").
+		Return(nil, nil)
+
+	content, keyID, expiresAt, err := useCase.ExportWithKeyID(context.Background(), "p1", "", "tenant-id-456")
+	require.NoError(t, err)
+	require.Equal(t, "encrypted", content)
+	require.NotEmpty(t, keyID)
+	require.False(t, expiresAt.IsZero())
+
+	_, err = useCase.ClaimExportKey(context.Background(), keyID, "other-tenant")
+	require.ErrorAs(t, err, &repoerrors.NotFoundError{})
+
+	key, err := useCase.ClaimExportKey(context.Background(), keyID, "tenant-id-456")
+	require.NoError(t, err)
+	require.Equal(t, "key", key)
+
+	_, err = useCase.ClaimExportKey(context.Background(), keyID, "tenant-id-456")
+	require.ErrorAs(t, err, &repoerrors.NotFoundError{})
+}
+
+func TestExportWithKeyIDPropagatesExportError(t *testing.T) {
+	t.Parallel()
+
+	ciraName := "ciraconfig1"
+	useCase, repo, _, _ := newProfilesTest(t, true)
+
+	repo.EXPECT().
+		GetByName(context.Background(), "p1", "tenant-id-456").
+		Return(&entity.Profile{ProfileName: "p1", TenantID: "tenant-id-456", CIRAConfigName: &ciraName}, nil)
+
+	_, keyID, _, err := useCase.ExportWithKeyID(context.Background(), "p1", "", "tenant-id-456")
+
+	require.ErrorIs(t, err, profiles.ErrCIRADisabled)
+	require.Empty(t, keyID)
 }
 
 // A profile that does not use CIRA must still work when CIRA is disabled.
