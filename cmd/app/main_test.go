@@ -251,6 +251,34 @@ func TestCheckStoredEncryptionKey(t *testing.T) { //nolint:paralleltest // rebin
 	}
 }
 
+// TestHandleEncryptionKey_EnvKeySyncsToVault covers the one new behavior: a key
+// supplied via env/config must still end up in Vault, not just in memory.
+func TestHandleEncryptionKey_EnvKeySyncsToVault(t *testing.T) {
+	t.Parallel()
+
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	store := &mockCredentialStore{}
+	cfg := &config.Config{App: config.App{EncryptionKey: key}}
+
+	handleEncryptionKey(cfg, store)
+
+	assert.Equal(t, key, cfg.EncryptionKey)
+	assert.Equal(t, key, store.values["default-security-key"])
+}
+
+// TestHandleEncryptionKey_EnvKeyNoVaultConfigured covers the same branch with no
+// secret store at all, confirming the sync attempt is a harmless no-op.
+func TestHandleEncryptionKey_EnvKeyNoVaultConfigured(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{App: config.App{EncryptionKey: "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"}}
+
+	handleEncryptionKey(cfg, nil)
+
+	assert.Equal(t, "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL", cfg.EncryptionKey)
+}
+
 // TestHandleAdminPassword_AlreadyConfigured tests when password is already set.
 func TestHandleAdminPassword_AlreadyConfigured(t *testing.T) {
 	t.Parallel()

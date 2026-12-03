@@ -88,7 +88,7 @@ func main() {
 
 	l := logger.New(cfg.Level)
 
-	handleEncryptionKey(cfg)
+	handleEncryptionKey(cfg, secretsClient)
 	setupManager := handleAdminCredentials(cfg)
 
 	setup, err := prepareSetupListener(cfg, setupManager)
@@ -249,21 +249,16 @@ func handleSecretsConfig(cfg *config.Config) (security.Storager, error) {
 	return secretsClient, nil
 }
 
-func handleEncryptionKey(cfg *config.Config) {
+func handleEncryptionKey(cfg *config.Config, remoteStorage security.Storager) {
 	// If encryption key is already provided via config/env, just use it
 	if cfg.EncryptionKey != "" {
 		log.Println("Encryption key loaded from environment")
+		syncKeyToRemote(cfg.EncryptionKey, remoteStorage)
 
 		return
 	}
 
 	toolkitCrypto := security.Crypto{}
-
-	// Try to initialize secret store client for encryption key retrieval
-	remoteStorage, err := handleSecretsConfig(cfg)
-	if err != nil {
-		remoteStorage = nil
-	}
 
 	// Try remote storage first
 	if done := tryRemoteStorage(cfg, remoteStorage); done {
