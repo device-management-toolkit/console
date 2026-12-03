@@ -2,9 +2,14 @@ package devices
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -349,7 +354,12 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, erro
 	}
 
 	if d1.GUID == "" {
-		d1.GUID = uuid.New().String()
+		resolved, err := uc.resolveGUID(ctx, d, d1)
+		if err != nil {
+			return nil, err
+		}
+
+		d1.GUID = resolved
 	}
 
 	if err := resolveConnectionType(d1); err != nil {
@@ -457,4 +467,159 @@ func (uc *UseCase) restoreDeleted(ctx context.Context, d *entity.Device, insertE
 	}
 
 	return restored, nil
+}
+
+// resolveGUID reads the AMT UUID from a device that was added without a guid,
+// so the record is keyed by the hardware identity that rpc-go and CIRA present
+// later rather than by a generated value nothing can ever match. The probe
+// client is cached under a throwaway key for the lookup only and evicted
+// afterwards; the real client is created on demand once the record exists.
+func (uc *UseCase) resolveGUID(ctx context.Context, d *dto.Device, stored *entity.Device) (string, error) {
+	if d.Hostname == "" || d.Username == "" || d.Password == "" {
+		return "", ValidationError{}.Wrap("Insert", "resolveGUID",
+			"guid was omitted, so hostname, username, and password are required to read the AMT UUID from the device")
+	}
+
+	probe := *stored
+	probe.GUID = "resolve-" + uuid.New().String()
+	// The lookup always goes to the hostname. With an MPS username the client
+	// would look for a CIRA connection under the throwaway guid and find none.
+	probe.MPSUsername = ""
+
+	amtUUID, err := uc.readAMTUUID(ctx, probe)
+	if err != nil {
+		return "", uc.probeFailed(d.Hostname, err)
+	}
+
+	amtUUID = strings.ToLower(strings.TrimSpace(amtUUID))
+	if amtUUID == "" {
+		return "", ValidationError{}.Wrap("Insert", "resolveGUID", d.Hostname+" returned an empty AMT UUID")
+	}
+
+	return amtUUID, nil
+}
+
+// readAMTUUID reads the AMT UUID and gives up after guidLookupTimeout. GetUUID
+// takes no context, and the WSMAN client waits at least 30 seconds.
+func (uc *UseCase) readAMTUUID(ctx context.Context, probe entity.Device) (string, error) {
+	type result struct {
+		uuid string
+		err  error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		var r result
+
+		client, err := uc.device.SetupWsmanClient(ctx, probe, false, true)
+		if err != nil {
+			r.err = err
+		} else {
+			r.uuid, r.err = client.GetUUID()
+		}
+
+		// Evict the probe client before reporting.
+		uc.device.DestroyWsmanClient(dto.Device{GUID: probe.GUID})
+
+		done <- r
+	}()
+
+	timer := time.NewTimer(uc.guidLookupTimeout)
+	defer timer.Stop()
+
+	select {
+	case r := <-done:
+		return r.uuid, r.err
+	case <-timer.C:
+		return "", context.DeadlineExceeded
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// probeFailed logs the raw lookup error for support and returns the short
+// message shown to the caller.
+func (uc *UseCase) probeFailed(hostname string, err error) error {
+	uc.log.Warn("AMT UUID lookup on " + hostname + " failed: " + err.Error())
+
+	return ValidationError{}.Wrap("Insert", "resolveGUID", describeProbeFailure(hostname, err))
+}
+
+// Winsock error numbers. On Windows the syscall.E* constants never match.
+const (
+	wsaeNetUnreach  = syscall.Errno(10051)
+	wsaeConnAborted = syscall.Errno(10053)
+	wsaeConnReset   = syscall.Errno(10054)
+	wsaeTimedOut    = syscall.Errno(10060)
+	wsaeConnRefused = syscall.Errno(10061)
+	wsaeHostUnreach = syscall.Errno(10065)
+)
+
+// describeProbeFailure names the likely cause of a failed AMT UUID lookup in
+// one short sentence. It reads the error's type, not its text, and leaves the
+// raw error for the log.
+func describeProbeFailure(host string, err error) string {
+	switch {
+	case isAnyOf(err, syscall.ECONNRESET, syscall.ECONNABORTED, wsaeConnReset, wsaeConnAborted):
+		// Dropped after connecting; the cause is unknown.
+		return host + " closed the connection."
+	case isAnyOf(err, syscall.ECONNREFUSED, wsaeConnRefused):
+		return host + " refused the connection. Check Use TLS, AMT activation, and whether the device uses CIRA."
+	case isTLSFailure(err):
+		return "The secure connection to " + host + " failed. Check Use TLS and Allow Self-Signed Certificates."
+	case isUnreachable(err):
+		return host + " could not be reached. Check the hostname and the network."
+	case isUnauthorized(err):
+		return host + " rejected the AMT username or password."
+	}
+
+	return "Console could not read the AMT UUID from " + host + "."
+}
+
+func isAnyOf(err error, targets ...error) bool {
+	for _, target := range targets {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isTLSFailure: a failed handshake or certificate check, or a Use TLS mismatch.
+func isTLSFailure(err error) bool {
+	var (
+		verification *tls.CertificateVerificationError
+		recordHeader tls.RecordHeaderError
+		alert        tls.AlertError
+		unknownCA    x509.UnknownAuthorityError
+		hostname     x509.HostnameError
+		invalid      x509.CertificateInvalidError
+	)
+
+	return errors.Is(err, http.ErrSchemeMismatch) ||
+		errors.As(err, &verification) || errors.As(err, &recordHeader) || errors.As(err, &alert) ||
+		errors.As(err, &unknownCA) || errors.As(err, &hostname) || errors.As(err, &invalid)
+}
+
+// isUnreachable: a timeout, an unknown host, or no route.
+func isUnreachable(err error) bool {
+	var (
+		netErr net.Error
+		dnsErr *net.DNSError
+	)
+
+	return errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) ||
+		errors.As(err, &dnsErr) ||
+		isAnyOf(err, syscall.ETIMEDOUT, syscall.EHOSTUNREACH, syscall.ENETUNREACH, wsaeTimedOut, wsaeHostUnreach, wsaeNetUnreach)
+}
+
+// isUnauthorized: AMT answered 401. go-wsman-messages has no typed error for
+// it, so the status line of its message is checked.
+func isUnauthorized(err error) bool {
+	status, _, _ := strings.Cut(err.Error(), "\n")
+
+	return strings.Contains(status, "post received: 401") || strings.Contains(status, "failed digest auth")
 }
