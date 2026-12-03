@@ -11,6 +11,8 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
+
 	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/secrets"
 )
@@ -58,14 +60,19 @@ type UseCase struct {
 	jwtKey  string
 	l       logger.Interface
 
-	// changeMu serializes password changes.
-	changeMu sync.Mutex
+	// mu guards hash and serializes password changes.
+	mu sync.RWMutex
+	// hash is the stored password hash, read from the keyring once and
+	// replaced by ChangePassword. It stays empty until a hash exists.
+	hash string
 }
 
 var _ Feature = (*UseCase)(nil)
 
-// New returns a UseCase. The keyring is read on every call, so a password
-// change takes effect immediately.
+// New returns a UseCase. The password hash is read from the keyring on first
+// use and then kept in memory, so protected requests do not touch the keyring.
+// A password change made through ChangePassword takes effect immediately; an
+// edit made to the keyring outside Console is picked up on the next start.
 func New(keyring Keyring, jwtKey string, l logger.Interface) *UseCase {
 	return &UseCase{keyring: keyring, jwtKey: jwtKey, l: l}
 }
@@ -78,23 +85,63 @@ func (u *UseCase) tagFor(storedHash string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// loadHash returns the cached password hash, reading the keyring while none is cached.
+func (u *UseCase) loadHash() (string, error) {
+	u.mu.RLock()
+	hash := u.hash
+	u.mu.RUnlock()
+
+	if hash != "" {
+		return hash, nil
+	}
+
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	return u.loadHashLocked()
+}
+
+// loadHashLocked is loadHash for callers that already hold u.mu for writing.
+func (u *UseCase) loadHashLocked() (string, error) {
+	if u.hash != "" {
+		return u.hash, nil
+	}
+
+	hash, err := u.keyring.GetKeyValue(secrets.KeyringAdminPasswordKey)
+	if err != nil {
+		return "", err //nolint:wrapcheck // mapped by mapReadError
+	}
+
+	if hash == "" {
+		return "", security.ErrKeyNotFound
+	}
+
+	u.hash = hash
+
+	return hash, nil
+}
+
+// mapReadError turns a keyring read failure into a use case error. A missing
+// entry is not a storage failure: nobody can authenticate until setup runs.
+func (u *UseCase) mapReadError(err error, operation string) error {
+	if errors.Is(err, security.ErrKeyNotFound) {
+		return ErrInvalidCredentials
+	}
+
+	u.l.Error(err, "adminauth - "+operation)
+
+	return ErrStorageUnavailable
+}
+
 func (u *UseCase) Authenticate(username, password string) (string, error) {
 	storedUsername, err := u.keyring.GetKeyValue(secrets.KeyringAdminUsernameKey)
 	if err != nil {
-		u.l.Error(err, "adminauth - Authenticate - read username")
-
-		return "", ErrStorageUnavailable
+		return "", u.mapReadError(err, "Authenticate - read username")
 	}
 
-	storedHash, err := u.keyring.GetKeyValue(secrets.KeyringAdminPasswordKey)
+	storedHash, err := u.loadHash()
 	if err != nil {
-		u.l.Error(err, "adminauth - Authenticate - read password hash")
-
-		return "", ErrStorageUnavailable
-	}
-
-	if storedHash == "" {
-		return "", ErrInvalidCredentials
+		return "", u.mapReadError(err, "Authenticate - read password hash")
 	}
 
 	passwordMatches := secrets.VerifyPBKDF2Hash(storedHash, password)
@@ -108,11 +155,9 @@ func (u *UseCase) Authenticate(username, password string) (string, error) {
 }
 
 func (u *UseCase) Tag() (string, error) {
-	storedHash, err := u.keyring.GetKeyValue(secrets.KeyringAdminPasswordKey)
+	storedHash, err := u.loadHash()
 	if err != nil {
-		u.l.Error(err, "adminauth - Tag - read password hash")
-
-		return "", ErrStorageUnavailable
+		return "", u.mapReadError(err, "Tag - read password hash")
 	}
 
 	return u.tagFor(storedHash), nil
@@ -123,9 +168,10 @@ func (u *UseCase) Valid(tag string) bool {
 		return false
 	}
 
-	storedHash, err := u.keyring.GetKeyValue(secrets.KeyringAdminPasswordKey)
+	storedHash, err := u.loadHash()
 	if err != nil {
-		u.l.Error(err, "adminauth - Valid - read password hash")
+		// A missing entry means no token can be valid; only real failures are logged.
+		_ = u.mapReadError(err, "Valid - read password hash")
 
 		return false
 	}
@@ -143,14 +189,12 @@ func (u *UseCase) ChangePassword(current, newPassword, confirmation string) erro
 		return ErrWeakPassword
 	}
 
-	u.changeMu.Lock()
-	defer u.changeMu.Unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
 
-	storedHash, err := u.keyring.GetKeyValue(secrets.KeyringAdminPasswordKey)
+	storedHash, err := u.loadHashLocked()
 	if err != nil {
-		u.l.Error(err, "adminauth - ChangePassword - read password hash")
-
-		return ErrStorageUnavailable
+		return u.mapReadError(err, "ChangePassword - read password hash")
 	}
 
 	if !secrets.VerifyPBKDF2Hash(storedHash, current) {
@@ -173,6 +217,8 @@ func (u *UseCase) ChangePassword(current, newPassword, confirmation string) erro
 
 		return ErrStorageUnavailable
 	}
+
+	u.hash = newHash
 
 	return nil
 }

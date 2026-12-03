@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
+
 	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/secrets"
@@ -24,15 +26,23 @@ type memoryKeyring struct {
 	values   map[string]string
 	failGet  bool
 	failSet  bool
+	getCalls int
 	setCalls int
 }
 
 func (k *memoryKeyring) GetKeyValue(key string) (string, error) {
+	k.getCalls++
+
 	if k.failGet {
 		return "", errKeyring
 	}
 
-	return k.values[key], nil
+	value, ok := k.values[key]
+	if !ok {
+		return "", security.ErrKeyNotFound
+	}
+
+	return value, nil
 }
 
 func (k *memoryKeyring) SetKeyValue(key, value string) error {
@@ -93,10 +103,41 @@ func TestAuthenticate(t *testing.T) {
 	}
 }
 
-func TestValidRejectsEmptyUnknownAndUnreadable(t *testing.T) {
+func TestMissingKeyringEntriesAreNotStorageFailures(t *testing.T) {
+	t.Parallel()
+
+	uc := adminauth.New(&memoryKeyring{values: map[string]string{}}, jwtKey, logger.New("error"))
+
+	_, err := uc.Authenticate(user, oldPass)
+	require.ErrorIs(t, err, adminauth.ErrInvalidCredentials)
+
+	_, err = uc.Tag()
+	require.ErrorIs(t, err, adminauth.ErrInvalidCredentials)
+
+	require.False(t, uc.Valid("any-tag"))
+}
+
+func TestHashIsReadFromKeyringOnce(t *testing.T) {
 	t.Parallel()
 
 	uc, keyring := newUseCase(t)
+	tag, err := uc.Tag()
+	require.NoError(t, err)
+
+	reads := keyring.getCalls
+	keyring.failGet = true
+
+	for range 3 {
+		require.True(t, uc.Valid(tag), "a cached hash must not need the keyring")
+	}
+
+	require.Equal(t, reads, keyring.getCalls)
+}
+
+func TestValidRejectsEmptyUnknownAndUnreadable(t *testing.T) {
+	t.Parallel()
+
+	uc, _ := newUseCase(t)
 	tag, err := uc.Tag()
 	require.NoError(t, err)
 
@@ -104,11 +145,12 @@ func TestValidRejectsEmptyUnknownAndUnreadable(t *testing.T) {
 	require.False(t, uc.Valid(""))
 	require.False(t, uc.Valid("not-the-tag"))
 
+	fresh, keyring := newUseCase(t)
 	keyring.failGet = true
 
-	require.False(t, uc.Valid(tag), "an unreadable keyring must not validate tokens")
+	require.False(t, fresh.Valid(tag), "an unreadable keyring must not validate tokens")
 
-	_, err = uc.Tag()
+	_, err = fresh.Tag()
 	require.ErrorIs(t, err, adminauth.ErrStorageUnavailable)
 }
 
