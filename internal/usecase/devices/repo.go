@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -273,6 +274,12 @@ func (uc *UseCase) Delete(ctx context.Context, guid, tenantID string) error {
 // listed JSON keys onto the existing record.
 func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]bool) (*dto.Device, error) {
 	if fields != nil {
+		// A PATCH naming only server-managed or unknown keys edits nothing, so
+		// it must not write the record or advance lastUpdated.
+		if !hasEditableField(fields) {
+			return uc.GetByID(ctx, d.GUID, d.TenantID, false)
+		}
+
 		existing, err := uc.GetByID(ctx, d.GUID, d.TenantID, true)
 		if err != nil {
 			return nil, err
@@ -286,6 +293,9 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]
 	if err != nil {
 		return nil, err
 	}
+
+	// Refreshed on every record edit; dtoToEntity doesn't copy it from the DTO.
+	d1.LastUpdated = time.Now().UTC().Format(time.RFC3339Nano)
 
 	updated, err := uc.repo.Update(ctx, d1)
 	if err != nil {
@@ -321,6 +331,13 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, erro
 	if d1.GUID == "" {
 		d1.GUID = uuid.New().String()
 	}
+
+	// Server-managed: client values ignored. Nanosecond UTC keeps createddate
+	// sortable and collision-free within a second.
+	d1.ID = uuid.New().String()
+	d1.CreatedDate = time.Now().UTC().Format(time.RFC3339Nano)
+	// Starts at createddate; only the main Update path refreshes it, never heartbeats.
+	d1.LastUpdated = d1.CreatedDate
 
 	_, err = uc.repo.Insert(ctx, d1)
 	if err != nil {
