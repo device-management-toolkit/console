@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,52 @@ const (
 	defaultHost         = "localhost"
 	secretBackendConfig = "config"
 )
+
+// DefaultMPSCertKeySize is the CIRA server (leaf) certificate size when app.mps_cert_key_size is
+// missing or unsupported. 4096 is the one size accepted by every AMT generation from 12 to 22.
+const DefaultMPSCertKeySize = 4096
+
+// allowedMPSCertKeySizes are the CIRA server certificate sizes Console can issue.
+var allowedMPSCertKeySizes = []int{2048, 3072, DefaultMPSCertKeySize}
+
+// IsAllowedMPSCertKeySize reports whether size is a supported CIRA server certificate size.
+func IsAllowedMPSCertKeySize(size int) bool {
+	return slices.Contains(allowedMPSCertKeySizes, size)
+}
+
+// CertKeySize is app.mps_cert_key_size. Parsing it never fails: a value that is not a number falls back to
+// DefaultMPSCertKeySize with a warning, like any other unsupported value, instead of stopping startup.
+type CertKeySize int
+
+// SetValue parses APP_MPS_CERT_KEY_SIZE (cleanenv.Setter).
+func (s *CertKeySize) SetValue(raw string) error {
+	s.parse(raw)
+
+	return nil
+}
+
+// UnmarshalYAML parses mps_cert_key_size from the config file.
+func (s *CertKeySize) UnmarshalYAML(unmarshal func(any) error) error {
+	var raw string
+	if err := unmarshal(&raw); err != nil {
+		raw = ""
+	}
+
+	s.parse(raw)
+
+	return nil
+}
+
+func (s *CertKeySize) parse(raw string) {
+	size, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		log.Printf("Warning: app.mps_cert_key_size %q is not a number; using %d", raw, DefaultMPSCertKeySize)
+
+		size = DefaultMPSCertKeySize
+	}
+
+	*s = CertKeySize(size)
+}
 
 // DefaultSessionCookieName names the HttpOnly cookie holding the session JWT.
 const DefaultSessionCookieName = "console_session"
@@ -80,6 +127,12 @@ type (
 		EncryptionKey        string `yaml:"encryption_key" env:"APP_ENCRYPTION_KEY"`
 		AllowInsecureCiphers bool   `yaml:"allow_insecure_ciphers" env:"APP_ALLOW_INSECURE_CIPHERS"`
 		DisableCIRA          bool   `yaml:"disable_cira" env:"APP_DISABLE_CIRA"`
+		// MPSCertKeySize is the RSA size of the CIRA server (leaf) certificate: 2048, 3072 or 4096.
+		// The root is always 3072 and is never resized.
+		MPSCertKeySize CertKeySize `yaml:"mps_cert_key_size" env:"APP_MPS_CERT_KEY_SIZE"`
+		// MPSCertReissueEnabled lets Console replace a stored leaf whose size differs from
+		// MPSCertKeySize at startup, under the existing root. Off by default.
+		MPSCertReissueEnabled bool `yaml:"mps_cert_reissue_enabled" env:"APP_MPS_CERT_REISSUE_ENABLED"`
 	}
 
 	// HTTP -.
@@ -220,6 +273,7 @@ func defaultConfig() *Config {
 			EncryptionKey:        "",
 			AllowInsecureCiphers: false,
 			DisableCIRA:          true,
+			MPSCertKeySize:       DefaultMPSCertKeySize,
 		},
 		HTTP: HTTP{
 			Host: "",
@@ -507,6 +561,8 @@ func loadConfig(configPath string, cfg *Config) error {
 		return err
 	}
 
+	cfg.normalizeMPSCertKeySize()
+
 	if strings.TrimSpace(cfg.ClientID) == "" && cfg.SecretBackend == secretBackendConfig {
 		if value, ok := os.LookupEnv("AUTH_ADMIN_USERNAME"); ok {
 			cfg.AdminUsername = value
@@ -525,6 +581,21 @@ func loadConfig(configPath string, cfg *Config) error {
 	}
 
 	return cfg.validate()
+}
+
+// normalizeMPSCertKeySize replaces an unsupported app.mps_cert_key_size with the default rather than
+// failing startup, so a typo cannot stop Console from presenting its existing certificate.
+func (c *Config) normalizeMPSCertKeySize() {
+	if IsAllowedMPSCertKeySize(int(c.MPSCertKeySize)) {
+		return
+	}
+
+	log.Printf(
+		"Warning: app.mps_cert_key_size %d is not one of %v; using %d",
+		c.MPSCertKeySize, allowedMPSCertKeySizes, DefaultMPSCertKeySize,
+	)
+
+	c.MPSCertKeySize = DefaultMPSCertKeySize
 }
 
 // validate checks that all Config values are sane.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
@@ -88,6 +89,8 @@ func main() {
 	secretsClient, secretsErr := handleSecretsConfig(cfg)
 	if secretsErr == nil {
 		app.CertStore = secretsClient
+	} else if err = ciraSecretStoreError(cfg, secretsErr); err != nil {
+		log.Fatalf("CIRA certificate setup error: %s", err)
 	}
 
 	if err = setupCIRACertificates(cfg, secretsClient); err != nil {
@@ -112,6 +115,18 @@ func main() {
 	}
 }
 
+// ciraSecretStoreError stops CIRA startup when a configured secret store cannot be initialized. Continuing without it
+// would make a root that is only in the secret store look absent, and a new root would be generated. An unset address
+// or token means no secret store is configured, which is allowed.
+func ciraSecretStoreError(cfg *config.Config, err error) error {
+	if err == nil || cfg.DisableCIRA ||
+		errors.Is(err, ErrSecretStoreAddressNotConfigured) || errors.Is(err, ErrSecretStoreTokenNotConfigured) {
+		return nil
+	}
+
+	return fmt.Errorf("the secret store is configured but could not be initialized: %w", err)
+}
+
 func setupCIRACertificates(cfg *config.Config, secretsClient security.Storager) error {
 	if cfg.DisableCIRA {
 		return nil
@@ -122,12 +137,28 @@ func setupCIRACertificates(cfg *config.Config, secretsClient security.Storager) 
 		return fmt.Errorf("loading or generating root certificate: %w", err)
 	}
 
-	_, _, err = loadOrGenerateWebServerCertFunc(secretsClient, certificates.CertAndKeyType{Cert: root, Key: privateKey}, false, cfg.CommonName, "US", "device-management-toolkit", true)
+	leaf, _, err := loadOrGenerateWebServerCertFunc(
+		secretsClient,
+		certificates.CertAndKeyType{Cert: root, Key: privateKey},
+		false, cfg.CommonName, "US", "device-management-toolkit",
+		certificates.LeafOptions{KeySize: int(cfg.MPSCertKeySize), ReissueEnabled: cfg.MPSCertReissueEnabled},
+	)
 	if err != nil {
 		return fmt.Errorf("loading or generating web server certificate: %w", err)
 	}
 
+	log.Printf("CIRA certificate key sizes at startup: leaf=%s, root=%s", keySizeLabel(leaf), keySizeLabel(root))
+
 	return nil
+}
+
+// keySizeLabel formats a certificate's RSA size for the startup log.
+func keySizeLabel(cert *x509.Certificate) string {
+	if size := certificates.KeySize(cert); size > 0 {
+		return fmt.Sprintf("%d-bit", size)
+	}
+
+	return "unknown"
 }
 
 func handleDebugMode(cfg *config.Config, l logger.Interface) {

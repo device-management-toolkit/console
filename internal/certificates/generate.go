@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
+
+	"github.com/device-management-toolkit/console/config"
 )
 
 // Certificate file path constants.
@@ -44,7 +46,14 @@ var (
 	ErrStoreNotObjectStorage = errors.New("store does not support object storage")
 	ErrDecodeCertificatePEM  = errors.New("failed to decode certificate PEM")
 	ErrDecodePrivateKeyPEM   = errors.New("failed to decode private key PEM")
-	ErrCertFilesNotFound     = errors.New("certificate files not found")
+
+	// ErrStoredCertificateUnusable means stored CIRA certificate material exists but cannot be read
+	// or parsed. Startup stops rather than regenerate: every provisioned device trusts the stored root.
+	ErrStoredCertificateUnusable = errors.New("stored CIRA certificate exists but cannot be used")
+	// ErrUnsupportedKeySize means a requested CIRA server certificate size is not 2048, 3072 or 4096.
+	ErrUnsupportedKeySize = errors.New("unsupported CIRA server certificate key size")
+	// ErrRootKeyMismatch means the stored root key does not belong to the stored root certificate.
+	ErrRootKeyMismatch = errors.New("root key does not match the root certificate")
 )
 
 // ObjectStorager extends security.Storager with object storage capabilities.
@@ -169,86 +178,6 @@ func LoadCertificateFromFile(certPath, keyPath string) (*x509.Certificate, *rsa.
 	return cert, privateKey, nil
 }
 
-// CheckAndLoadOrGenerateRootCertificate checks if root certificate files exist,
-// loads them if they do, or generates new ones if they don't.
-func CheckAndLoadOrGenerateRootCertificate(addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	// Check if both files exist
-	_, certErr := os.Stat(RootCertPath)
-	_, keyErr := os.Stat(RootKeyPath)
-
-	if certErr == nil && keyErr == nil {
-		// Files exist, try to load them
-		cert, key, err := LoadCertificateFromFile(RootCertPath, RootKeyPath)
-		if err == nil {
-			return cert, key, nil
-		}
-		// If loading fails, fall through to generation
-		log.Printf("Warning: Failed to load existing certificates: %v. Generating new ones...", err)
-	}
-
-	// Files don't exist or loading failed, generate new certificates
-	return GenerateRootCertificate(addThumbPrintToName, commonName, country, organization, strong)
-}
-
-// LoadOrGenerateRootCertificateWithVault attempts to load the root certificate from Vault first,
-// falls back to local files, and generates new certificates if neither exists.
-// When a new certificate is generated, it is stored in Vault (if available) and locally.
-// Certificate is stored at: {basePath}/certs/root.
-func LoadOrGenerateRootCertificateWithVault(store security.Storager, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	const certName = "root"
-
-	// Try Vault first (primary store for high-value certs)
-	if store != nil {
-		cert, key, err := LoadCertificateFromStore(store, certName)
-		if err == nil {
-			log.Println("Root certificate loaded from Vault")
-
-			return cert, key, nil
-		}
-
-		log.Printf("Could not load root certificate from Vault: %v. Checking local files...", err)
-	}
-
-	// Try local files as fallback
-	cert, key, err := tryLoadRootCertFromFiles(store, certName)
-	if err == nil {
-		return cert, key, nil
-	}
-
-	// Generate new certificates
-	return generateAndStoreRootCert(store, certName, addThumbPrintToName, commonName, country, organization, strong)
-}
-
-// tryLoadRootCertFromFiles attempts to load root certificate from local files and sync to vault.
-func tryLoadRootCertFromFiles(store security.Storager, certName string) (*x509.Certificate, *rsa.PrivateKey, error) {
-	_, certErr := os.Stat(RootCertPath)
-	_, keyErr := os.Stat(RootKeyPath)
-
-	if certErr != nil || keyErr != nil {
-		return nil, nil, ErrCertFilesNotFound
-	}
-
-	cert, key, err := LoadCertificateFromFile(RootCertPath, RootKeyPath)
-	if err != nil {
-		log.Printf("Warning: Failed to load existing certificates: %v. Generating new ones...", err)
-
-		return nil, nil, err
-	}
-
-	log.Println("Root certificate loaded from local files")
-
-	// Sync to Vault for future use
-	if store != nil {
-		if syncErr := SaveCertificateToStore(store, certName, cert, key); syncErr != nil {
-			log.Printf("Warning: Failed to sync root certificate to Vault: %v", syncErr)
-		} else {
-			log.Println("Root certificate synced to Vault")
-		}
-	}
-
-	return cert, key, nil
-}
-
 // generateAndStoreRootCert generates a new root certificate and stores it.
 func generateAndStoreRootCert(store security.Storager, certName string, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
 	cert, key, err := GenerateRootCertificate(addThumbPrintToName, commonName, country, organization, strong)
@@ -267,118 +196,6 @@ func generateAndStoreRootCert(store security.Storager, certName string, addThumb
 		}
 	}
 
-	return cert, key, nil
-}
-
-// CheckAndLoadOrGenerateWebServerCertificate checks if web server certificate files exist,
-// loads them if they do, or generates new ones if they don't.
-func CheckAndLoadOrGenerateWebServerCertificate(rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	certPath := "config/" + commonName + "_cert.pem"
-	keyPath := "config/" + commonName + "_key.pem"
-
-	// Check if both files exist
-	_, certErr := os.Stat(certPath)
-	_, keyErr := os.Stat(keyPath)
-
-	if certErr == nil && keyErr == nil {
-		// Files exist, try to load them
-		cert, key, err := LoadCertificateFromFile(certPath, keyPath)
-		if err == nil {
-			return cert, key, nil
-		}
-		// If loading fails, fall through to generation
-		log.Printf("Warning: Failed to load existing certificates: %v. Generating new ones...", err)
-	}
-
-	// Files don't exist or loading failed, generate new certificates
-	return IssueWebServerCertificate(rootCert, addThumbPrintToName, commonName, country, organization, strong)
-}
-
-// LoadOrGenerateWebServerCertificateWithVault attempts to load the web server certificate from Vault first,
-// falls back to local files, and generates new certificates if neither exists.
-// When a new certificate is generated, it is stored in Vault (if available) and locally.
-// Certificate is stored at: {basePath}/certs/webserver-{commonName}.
-func LoadOrGenerateWebServerCertificateWithVault(store security.Storager, rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	certName := "webserver-" + commonName
-	certPath := "config/" + commonName + "_cert.pem"
-	keyPath := "config/" + commonName + "_key.pem"
-
-	// Try Vault first (primary store for high-value certs)
-	if store != nil {
-		cert, key, err := LoadCertificateFromStore(store, certName)
-		if err == nil {
-			log.Println("Web server certificate loaded from Vault")
-
-			// CIRA reads the cert/key from disk; make sure local files exist.
-			if saveErr := saveCertAndKeyToFiles(commonName, cert.Raw, key); saveErr != nil {
-				return nil, nil, fmt.Errorf("write web server certificate files: %w", saveErr)
-			}
-
-			return cert, key, nil
-		}
-
-		log.Printf("Could not load web server certificate from Vault: %v. Checking local files...", err)
-	}
-
-	// Try local files as fallback
-	cert, key, err := tryLoadWebServerCertFromFiles(store, certName, certPath, keyPath)
-	if err == nil {
-		return cert, key, nil
-	}
-
-	// Generate new certificates
-	return generateAndStoreWebServerCert(store, rootCert, certName, addThumbPrintToName, commonName, country, organization, strong)
-}
-
-// tryLoadWebServerCertFromFiles attempts to load web server certificate from local files and sync to vault.
-func tryLoadWebServerCertFromFiles(store security.Storager, certName, certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
-	_, certErr := os.Stat(certPath)
-	_, keyErr := os.Stat(keyPath)
-
-	if certErr != nil || keyErr != nil {
-		return nil, nil, ErrCertFilesNotFound
-	}
-
-	cert, key, err := LoadCertificateFromFile(certPath, keyPath)
-	if err != nil {
-		log.Printf("Warning: Failed to load existing certificates: %v. Generating new ones...", err)
-
-		return nil, nil, err
-	}
-
-	log.Println("Web server certificate loaded from local files")
-
-	// Sync to Vault for future use
-	if store != nil {
-		if syncErr := SaveCertificateToStore(store, certName, cert, key); syncErr != nil {
-			log.Printf("Warning: Failed to sync web server certificate to Vault: %v", syncErr)
-		} else {
-			log.Println("Web server certificate synced to Vault")
-		}
-	}
-
-	return cert, key, nil
-}
-
-// generateAndStoreWebServerCert generates a new web server certificate and stores it.
-func generateAndStoreWebServerCert(store security.Storager, rootCert CertAndKeyType, certName string, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	cert, key, err := IssueWebServerCertificate(rootCert, addThumbPrintToName, commonName, country, organization, strong)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	log.Println("New web server certificate generated")
-
-	// Store in Vault (primary)
-	if store != nil {
-		if storeErr := SaveCertificateToStore(store, certName, cert, key); storeErr != nil {
-			log.Printf("Warning: Failed to store web server certificate in Vault: %v", storeErr)
-		} else {
-			log.Println("Web server certificate stored in Vault")
-		}
-	}
-
-	// IssueWebServerCertificate already wrote the cert/key files to disk.
 	return cert, key, nil
 }
 
@@ -432,6 +249,8 @@ func GenerateRootCertificate(addThumbPrintToName bool, commonName, country, orga
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+		// Root and leaf are signed with SHA-384, as in MPS.
+		SignatureAlgorithm: x509.SHA384WithRSA,
 	}
 
 	// Create a self-signed certificate
@@ -442,31 +261,11 @@ func GenerateRootCertificate(addThumbPrintToName bool, commonName, country, orga
 
 	// Encoding certificate to PEM format
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: pemTypeCertificate, Bytes: certBytes})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: pemTypeRSAKey, Bytes: x509.MarshalPKCS1PrivateKey(privateKey)})
 
-	// Save to files (optional)
-	certOut, err := os.Create("config/root_cert.pem")
-	if err != nil {
+	if err := writeCertKeyPair(RootCertPath, RootKeyPath, certPEM, keyPEM); err != nil {
 		return nil, nil, err
 	}
-
-	_, err = certOut.Write(certPEM)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	certOut.Close()
-
-	keyOut, err := os.OpenFile("config/root_key.pem", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, keyFilePerm)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	err = pem.Encode(keyOut, &pem.Block{Type: pemTypeRSAKey, Bytes: x509.MarshalPKCS1PrivateKey(privateKey)})
-	if err != nil {
-		return nil, nil, err
-	}
-
-	keyOut.Close()
 
 	parsedCert, err := x509.ParseCertificate(certBytes)
 	if err != nil {
@@ -481,14 +280,15 @@ type CertAndKeyType struct {
 	Key  *rsa.PrivateKey
 }
 
-func IssueWebServerCertificate(rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	keyLength := 2048
-	if strong {
-		keyLength = 3072
+// IssueWebServerCertificate issues the CIRA server (leaf) certificate under rootCert, signed with SHA-384.
+// keySize must be 2048, 3072 or 4096.
+func IssueWebServerCertificate(rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, keySize int) (*x509.Certificate, *rsa.PrivateKey, error) {
+	if !config.IsAllowedMPSCertKeySize(keySize) {
+		return nil, nil, fmt.Errorf("%w: %d", ErrUnsupportedKeySize, keySize)
 	}
 
 	// Generate RSA keys
-	keys, err := rsa.GenerateKey(rand.Reader, keyLength)
+	keys, err := rsa.GenerateKey(rand.Reader, keySize)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -534,6 +334,8 @@ func IssueWebServerCertificate(rootCert CertAndKeyType, addThumbPrintToName bool
 		BasicConstraintsValid: true,
 		IsCA:                  false,
 		SubjectKeyId:          hash[:],
+		// Root and leaf are signed with SHA-384, as in MPS.
+		SignatureAlgorithm: x509.SHA384WithRSA,
 	}
 
 	// Subject Alternative Name
@@ -560,25 +362,10 @@ func IssueWebServerCertificate(rootCert CertAndKeyType, addThumbPrintToName bool
 	return parsedCert, keys, nil
 }
 
-// saveCertAndKeyToFiles saves a certificate and private key to PEM files.
+// saveCertAndKeyToFiles saves a certificate and private key to PEM files, replacing any existing pair safely.
 func saveCertAndKeyToFiles(commonName string, certBytes []byte, keys *rsa.PrivateKey) error {
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: pemTypeCertificate, Bytes: certBytes})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: pemTypeRSAKey, Bytes: x509.MarshalPKCS1PrivateKey(keys)})
 
-	certOut, err := os.Create("config/" + commonName + "_cert.pem")
-	if err != nil {
-		return err
-	}
-	defer certOut.Close()
-
-	if _, err = certOut.Write(certPEM); err != nil {
-		return err
-	}
-
-	keyOut, err := os.OpenFile("config/"+commonName+"_key.pem", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, keyFilePerm)
-	if err != nil {
-		return err
-	}
-	defer keyOut.Close()
-
-	return pem.Encode(keyOut, &pem.Block{Type: pemTypeRSAKey, Bytes: x509.MarshalPKCS1PrivateKey(keys)})
+	return writeCertKeyPair("config/"+commonName+"_cert.pem", "config/"+commonName+"_key.pem", certPEM, keyPEM)
 }
