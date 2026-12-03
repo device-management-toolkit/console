@@ -495,6 +495,47 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+// TestDelete_SoftDelete: with soft delete enabled, Delete flags the record
+// through SoftDelete and never removes the row.
+func TestDelete_SoftDelete(t *testing.T) {
+	t.Parallel()
+
+	newUseCase := func(t *testing.T) (*devices.UseCase, *mocks.MockDeviceManagementRepository) {
+		t.Helper()
+
+		mockCtl := gomock.NewController(t)
+		repo := mocks.NewMockDeviceManagementRepository(mockCtl)
+		wsmanMock := mocks.NewMockWSMAN(mockCtl)
+		wsmanMock.EXPECT().Worker().Return().AnyTimes()
+
+		useCase := devices.New(repo, wsmanMock, mocks.NewMockRedirection(mockCtl), logger.New("error"), mocks.MockCrypto{}, devices.WithSoftDelete(true))
+
+		return useCase, repo
+	}
+
+	t.Run("flags the record", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo := newUseCase(t)
+		repo.EXPECT().SoftDelete(context.Background(), "guid-123", "tenant-id-456").Return(true, nil)
+
+		require.NoError(t, useCase.Delete(context.Background(), "GUID-123", "tenant-id-456"))
+	})
+
+	t.Run("not found when no live device matches", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo := newUseCase(t)
+		repo.EXPECT().SoftDelete(context.Background(), "guid-456", "tenant-id-456").Return(false, nil)
+
+		err := useCase.Delete(context.Background(), "guid-456", "tenant-id-456")
+
+		var notFoundErr repoerrors.NotFoundError
+
+		require.ErrorAs(t, err, &notFoundErr)
+	})
+}
+
 func TestUpdate(t *testing.T) {
 	t.Parallel()
 
@@ -1700,5 +1741,79 @@ func TestUpdate_ConnectionType(t *testing.T) {
 		var validationErr devices.ValidationError
 
 		require.ErrorAs(t, err, &validationErr)
+	})
+}
+
+// TestInsert_RestoresSoftDeleted: adding a device whose GUID belongs to a
+// soft-deleted record revives that record with the new details. The
+// repository keeps the original id and createdDate. A live duplicate still
+// surfaces the conflict.
+func TestInsert_RestoresSoftDeleted(t *testing.T) {
+	t.Parallel()
+
+	conflict := repoerrors.NotUniqueError{}
+
+	t.Run("revives the deleted record in place", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		restored := &entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ID: "original-id", CreatedDate: "2026-01-01T00:00:00Z", Hostname: "new-host"}
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().
+			Restore(context.Background(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, d *entity.Device) (bool, error) {
+				require.Equal(t, "device-guid-123", d.GUID)
+				require.Equal(t, "new-host", d.Hostname, "restore applies the new details")
+				require.NotEmpty(t, d.LastUpdated)
+
+				return true, nil
+			})
+		repo.EXPECT().GetByID(context.Background(), "device-guid-123", "tenant-id-456").Return(restored, nil)
+
+		got, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", Hostname: "new-host"})
+		require.NoError(t, err)
+		require.Equal(t, "original-id", got.ID)
+		require.Equal(t, "new-host", got.Hostname)
+	})
+
+	t.Run("live duplicate still conflicts", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, nil)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+
+		require.Error(t, err)
+	})
+
+	t.Run("a failed restore is reported", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, devices.ErrDatabase)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+
+		var dbErr repoerrors.DatabaseError
+
+		require.ErrorAs(t, err, &dbErr)
+	})
+
+	t.Run("non-conflict errors are not retried", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", devices.ErrDatabase)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+		require.Error(t, err)
 	})
 }
