@@ -2,6 +2,7 @@ package devices
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -257,8 +258,15 @@ func (uc *UseCase) UpdateLastSeen(ctx context.Context, guid string) error {
 	return nil
 }
 
+// Delete removes the device. With soft delete enabled the record is flagged
+// instead, and adding the same GUID again restores it.
 func (uc *UseCase) Delete(ctx context.Context, guid, tenantID string) error {
-	isSuccessful, err := uc.repo.Delete(ctx, strings.ToLower(guid), tenantID)
+	remove := uc.repo.Delete
+	if uc.softDelete {
+		remove = uc.repo.SoftDelete
+	}
+
+	isSuccessful, err := remove(ctx, strings.ToLower(guid), tenantID)
 	if err != nil {
 		return ErrDatabase.Wrap("Delete", "uc.repo.Delete", err)
 	}
@@ -358,7 +366,14 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, erro
 
 	_, err = uc.repo.Insert(ctx, d1)
 	if err != nil {
-		return nil, ErrDatabase.Wrap("Insert", "uc.repo.Insert", err)
+		restored, restoreErr := uc.restoreDeleted(ctx, d1, err)
+		if restoreErr != nil {
+			return nil, restoreErr
+		}
+
+		if !restored {
+			return nil, ErrDatabase.Wrap("Insert", "uc.repo.Insert", err)
+		}
 	}
 
 	newDevice, err := uc.repo.GetByID(ctx, d1.GUID, d1.TenantID)
@@ -404,4 +419,23 @@ func resolveConnectionType(d *entity.Device) error {
 	}
 
 	return nil
+}
+
+// restoreDeleted handles an Insert that collided with a soft-deleted record
+// for the same GUID and tenant: the record is revived in place with the new
+// details, keeping its original id and createdDate when it has them. It
+// returns false when the error is not a uniqueness conflict or the existing
+// record is live, so the caller reports the original conflict.
+func (uc *UseCase) restoreDeleted(ctx context.Context, d *entity.Device, insertErr error) (bool, error) {
+	var notUnique repoerrors.NotUniqueError
+	if !errors.As(insertErr, &notUnique) {
+		return false, nil
+	}
+
+	restored, err := uc.repo.Restore(ctx, d)
+	if err != nil {
+		return false, ErrDatabase.Wrap("Insert", "uc.repo.Restore", err)
+	}
+
+	return restored, nil
 }
