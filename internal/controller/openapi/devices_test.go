@@ -58,6 +58,10 @@ func TestDeviceSchema_ServerManagedFieldsAreReadOnly(t *testing.T) {
 	}
 
 	require.False(t, props["hostname"].ReadOnly, "editable fields stay writable")
+
+	infoProps := spec.Components.Schemas["DeviceInfo"].Properties
+	require.Contains(t, infoProps, "guidUnresolved")
+	require.True(t, infoProps["guidUnresolved"].ReadOnly, "guidUnresolved should be readOnly")
 }
 
 func TestDeviceExamples_IncludeServerManagedFields(t *testing.T) {

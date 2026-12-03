@@ -39,11 +39,12 @@ type Device struct {
 	CertHash         string      `json:"certHash"`
 	// Server-managed. The readOnly tag marks them read-only in the generated
 	// OpenAPI schema, since this struct is also the POST/PATCH request body.
-	ID             string `json:"id,omitempty" readOnly:"true"`          // surrogate key
-	CreatedDate    string `json:"createdDate,omitempty" readOnly:"true"` // set on insert
-	LastUpdated    string `json:"lastUpdated,omitempty" readOnly:"true"` // set on insert + record edits
-	ProductType    string `json:"productType,omitempty"`                 // manageability SKU (vPro/ISM)
-	ConnectionType string `json:"connectionType,omitempty"`              // device connection type (CIRA/Direct)
+	ID              string `json:"id,omitempty" readOnly:"true"`          // surrogate key
+	CreatedDate     string `json:"createdDate,omitempty" readOnly:"true"` // set on insert
+	LastUpdated     string `json:"lastUpdated,omitempty" readOnly:"true"` // set on insert + record edits
+	ProductType     string `json:"productType,omitempty"`                 // manageability SKU (vPro/ISM)
+	ConnectionType  string `json:"connectionType,omitempty"`              // device connection type (CIRA/Direct)
+	AllowUnresolved bool   `json:"-"`                                     // request-only: POST ?allowUnresolved=true
 	// Management is computed on read for every device and is never stored.
 	Management *Management `json:"management,omitempty"`
 }
@@ -71,6 +72,7 @@ type DeviceInfo struct {
 	FWBuild              string                     `json:"fwBuild"`
 	FWSku                string                     `json:"fwSku"`
 	Discovered           *bool                      `json:"discovered,omitempty"`
+	GUIDUnresolved       *bool                      `json:"guidUnresolved,omitempty" readOnly:"true"` // server-set: guid is a placeholder until the AMT UUID is read
 	FirstDiscovered      *time.Time                 `json:"firstDiscovered,omitempty"`
 	CurrentMode          string                     `json:"currentMode"`
 	Features             string                     `json:"features"`
