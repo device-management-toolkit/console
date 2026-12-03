@@ -27,7 +27,9 @@ const (
 var (
 	ErrAlreadyConfigured  = errors.New("administrator credentials are already configured")
 	ErrInvalidCredentials = errors.New("invalid administrator credentials")
-	ErrInvalidSetupToken  = errors.New("invalid or expired setup token")
+	ErrInvalidSetupToken  = errors.New("invalid setup token")
+	// ErrSetupTokenExpired means the token lifetime has passed; only a restart issues a new one.
+	ErrSetupTokenExpired = errors.New("setup token expired")
 )
 
 // Manager owns the one-time setup token. The token is never written to disk,
@@ -91,8 +93,15 @@ func (m *Manager) Bootstrap(token, username, password, confirmation string) erro
 		return ErrAlreadyConfigured
 	}
 
-	if m.token == "" || !m.now().Before(m.expiresAt) ||
-		subtle.ConstantTimeCompare([]byte(token), []byte(m.token)) != 1 {
+	if m.token == "" {
+		return ErrInvalidSetupToken
+	}
+
+	if !m.now().Before(m.expiresAt) {
+		return ErrSetupTokenExpired
+	}
+
+	if subtle.ConstantTimeCompare([]byte(token), []byte(m.token)) != 1 {
 		return ErrInvalidSetupToken
 	}
 

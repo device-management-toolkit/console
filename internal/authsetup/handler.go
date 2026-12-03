@@ -109,6 +109,8 @@ func writeSetupResult(w http.ResponseWriter, l logger.Interface, err error) {
 		writeJSON(w, http.StatusConflict, map[string]string{responseCodeKey: "SETUP_ALREADY_COMPLETED"})
 	case errors.Is(err, ErrInvalidSetupToken):
 		writeJSON(w, http.StatusUnauthorized, map[string]string{responseCodeKey: "INVALID_SETUP_TOKEN"})
+	case errors.Is(err, ErrSetupTokenExpired):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{responseCodeKey: "SETUP_TOKEN_EXPIRED"})
 	case errors.Is(err, ErrInvalidCredentials):
 		writeJSON(w, http.StatusBadRequest, map[string]string{responseCodeKey: "INVALID_CREDENTIALS"})
 	case err != nil:

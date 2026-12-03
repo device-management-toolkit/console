@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -93,7 +94,14 @@ func TestHandlerMethodsAndErrors(t *testing.T) {
 		require.Contains(t, w.Body.String(), tt.code, tt.name)
 	}
 
-	w := serve(handler, http.MethodGet, setupStatusPath, local, "https://localhost:4200", "")
+	manager.now = func() time.Time { return time.Now().Add(setupTokenLifetime + time.Second) }
+	w := serve(handler, http.MethodPost, setupPath, local, "", setupBody(token, testPassword))
+	require.Equal(t, http.StatusUnauthorized, w.Code, "expired token")
+	require.Contains(t, w.Body.String(), "SETUP_TOKEN_EXPIRED", "expired token")
+
+	manager.now = time.Now
+
+	w = serve(handler, http.MethodGet, setupStatusPath, local, "https://localhost:4200", "")
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "https://localhost:4200", w.Header().Get("Access-Control-Allow-Origin"), "loopback origins get CORS headers")
 

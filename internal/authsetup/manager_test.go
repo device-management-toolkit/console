@@ -131,7 +131,9 @@ func TestBootstrapRejectsExpiredToken(t *testing.T) {
 	manager, _ := newTestManager(t)
 	manager.now = func() time.Time { return time.Now().Add(setupTokenLifetime + time.Second) }
 
-	require.ErrorIs(t, manager.Bootstrap(manager.SetupToken(), testUser, testPassword, testPassword), ErrInvalidSetupToken)
+	require.ErrorIs(t, manager.Bootstrap(manager.SetupToken(), testUser, testPassword, testPassword), ErrSetupTokenExpired)
+	require.ErrorIs(t, manager.Bootstrap("nope", testUser, testPassword, testPassword), ErrSetupTokenExpired,
+		"after expiry only a restart helps, whatever token is sent")
 }
 
 func TestBootstrapRollsBackUsernameWhenHashWriteFails(t *testing.T) {
