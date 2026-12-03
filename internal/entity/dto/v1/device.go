@@ -39,9 +39,11 @@ type Device struct {
 	CertHash         string      `json:"certHash"`
 	// Server-managed. The readOnly tag marks them read-only in the generated
 	// OpenAPI schema, since this struct is also the POST/PATCH request body.
-	ID          string `json:"id,omitempty" readOnly:"true"`          // surrogate key
-	CreatedDate string `json:"createdDate,omitempty" readOnly:"true"` // set on insert
-	LastUpdated string `json:"lastUpdated,omitempty" readOnly:"true"` // set on insert + record edits
+	ID             string `json:"id,omitempty" readOnly:"true"`          // surrogate key
+	CreatedDate    string `json:"createdDate,omitempty" readOnly:"true"` // set on insert
+	LastUpdated    string `json:"lastUpdated,omitempty" readOnly:"true"` // set on insert + record edits
+	ProductType    string `json:"productType,omitempty"`                 // manageability SKU (vPro/ISM)
+	ConnectionType string `json:"connectionType,omitempty"`              // device connection type (CIRA/Direct)
 	// Management is computed on read for every device and is never stored.
 	Management *Management `json:"management,omitempty"`
 }
