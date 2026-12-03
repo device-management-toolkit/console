@@ -104,6 +104,8 @@ func (uc *UseCase) dtoToEntity(d *dto.Device) (*entity.Device, error) {
 		Password:         d.Password,
 		UseTLS:           d.UseTLS,
 		AllowSelfSigned:  d.AllowSelfSigned,
+		// ID/CreatedDate/LastUpdated are server-managed: set by Insert/Update, not
+		// copied from the DTO. Leaving them zero keeps server-authority structural.
 	}
 
 	// Sync the queryable mirror columns from the deviceinfo blob (source of truth).
@@ -169,6 +171,7 @@ var deviceFieldSetters = map[string]func(dst, src *dto.Device){
 	"allowselfsigned":  func(dst, src *dto.Device) { dst.AllowSelfSigned = src.AllowSelfSigned },
 	"certhash":         func(dst, src *dto.Device) { dst.CertHash = src.CertHash },
 	deviceInfoFieldKey: func(dst, src *dto.Device) { dst.DeviceInfo = src.DeviceInfo },
+	// id, createdDate, and lastUpdated are server-managed and intentionally not patchable.
 }
 
 var deviceInfoFieldSetters = map[string]func(dst, src *dto.DeviceInfo){
@@ -252,6 +255,32 @@ func manageWhenCredentialed(dst, src *dto.Device, fields map[string]bool) {
 		managed := false
 		dst.DeviceInfo.Discovered = &managed
 	}
+}
+
+// hasEditableField reports whether fields names at least one patchable key.
+// Nested deviceinfo keys always arrive together with their "deviceinfo"
+// parent, so the parent counts only when it came alone (a wholesale replace)
+// or with at least one nested key that is known.
+func hasEditableField(fields map[string]bool) bool {
+	nestedDeviceInfo := false
+
+	for key := range fields {
+		if subfield, nested := strings.CutPrefix(key, deviceInfoFieldPrefix); nested {
+			if _, ok := deviceInfoFieldSetters[subfield]; ok {
+				return true
+			}
+
+			nestedDeviceInfo = true
+
+			continue
+		}
+
+		if _, ok := deviceFieldSetters[key]; ok && key != deviceInfoFieldKey {
+			return true
+		}
+	}
+
+	return fields[deviceInfoFieldKey] && !nestedDeviceInfo
 }
 
 func mergeDeviceFields(dst, src *dto.Device, fields map[string]bool) {
@@ -354,6 +383,9 @@ func (uc *UseCase) entityToDTO(d *entity.Device) (*dto.Device, error) {
 		Username:         d.Username,
 		UseTLS:           d.UseTLS,
 		AllowSelfSigned:  d.AllowSelfSigned,
+		ID:               d.ID,
+		CreatedDate:      d.CreatedDate,
+		LastUpdated:      d.LastUpdated,
 	}
 
 	if deviceInfo != nil && deviceInfo.Discovered != nil && *deviceInfo.Discovered {

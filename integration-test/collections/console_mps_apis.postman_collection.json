@@ -2346,7 +2346,14 @@
 									"    pm.expect(raw).to.not.include('mpspassword');\r",
 									"    pm.expect(raw).to.not.include('mebxpassword');\r",
 									"    pm.expect(raw).to.not.include('\\\"password\\\"');\r",
-									"});"
+									"});\r",
+									"pm.test(\"Response includes server-managed identity fields\", function () {\r",
+									"    var jsonData = pm.response.json();\r",
+									"    pm.expect(jsonData.id).to.be.a(\"string\").and.not.empty;\r",
+									"    pm.expect(jsonData.createdDate).to.be.a(\"string\").and.not.empty;\r",
+									"    pm.expect(jsonData.lastUpdated).to.be.a(\"string\").and.not.empty;\r",
+									"});\r",
+									""
 								],
 								"type": "text/javascript"
 							}
@@ -2527,8 +2534,14 @@
 									"    pm.expect(jsonData.connectionStatus).to.be.equal(false)\r",
 									"    pm.expect(jsonData.dnsSuffix).to.be.equal(\"os.suffix.com\")\r",
 									"    pm.expect(jsonData.tags[0]).to.be.equal(\"acm\")\r",
-									"})\r",
-									""
+									"});\r",
+									"pm.test(\"lastUpdated is refreshed on PATCH\", function () {\r",
+									"    var jsonData = pm.response.json();\r",
+									"    pm.expect(jsonData.lastUpdated).to.be.a(\"string\").and.not.empty;\r",
+									"    pm.expect(jsonData.createdDate).to.be.a(\"string\").and.not.empty;\r",
+									"    pm.expect(jsonData.lastUpdated).to.not.equal(jsonData.createdDate);\r",
+									"    pm.collectionVariables.set(\"deviceLastUpdated\", jsonData.lastUpdated);\r",
+									"})"
 								],
 								"type": "text/javascript",
 								"packages": {}
@@ -2541,6 +2554,55 @@
 						"body": {
 							"mode": "raw",
 							"raw": "{\r\n        \"guid\": \"143e4567-e89b-12d3-a456-426614174000\",\r\n        \"hostname\": \"hostname\",\r\n        \"friendlyName\": \"friendlyName\",\r\n        \"dnsSuffix\": \"os.suffix.com\",\r\n        \"tags\": [\"acm\"]\r\n    }",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Update Device - server-managed fields only",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {\r",
+									"    pm.response.to.have.status(200);\r",
+									"});\r",
+									"pm.test(\"Server-managed fields are ignored and lastUpdated is unchanged\", function () {\r",
+									"    var jsonData = pm.response.json();\r",
+									"    pm.expect(jsonData.id).to.not.equal(\"client-supplied-id\");\r",
+									"    pm.expect(jsonData.hostname).to.be.equal(\"hostname\");\r",
+									"    pm.expect(jsonData.lastUpdated).to.equal(pm.collectionVariables.get(\"deviceLastUpdated\"));\r",
+									"})"
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "PATCH",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"guid\": \"143e4567-e89b-12d3-a456-426614174000\",\r\n    \"id\": \"client-supplied-id\",\r\n    \"createdDate\": \"2000-01-01T00:00:00Z\",\r\n    \"lastUpdated\": \"2000-01-01T00:00:00Z\"\r\n}",
 							"options": {
 								"raw": {
 									"language": "json"
