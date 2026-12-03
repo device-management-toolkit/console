@@ -350,7 +350,12 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, erro
 	}
 
 	if d1.GUID == "" {
-		d1.GUID = uuid.New().String()
+		resolved, err := uc.resolveGUID(ctx, d, d1)
+		if err != nil {
+			return nil, err
+		}
+
+		d1.GUID = resolved
 	}
 
 	if err := resolveConnectionType(d1); err != nil {
@@ -438,4 +443,106 @@ func (uc *UseCase) restoreDeleted(ctx context.Context, d *entity.Device, insertE
 	}
 
 	return restored, nil
+}
+
+// resolveGUID reads the AMT UUID from a device that was added without a guid,
+// so the record is keyed by the hardware identity that rpc-go and CIRA present
+// later rather than by a generated value nothing can ever match. The probe
+// client is cached under a throwaway key for the lookup only and evicted
+// afterwards; the real client is created on demand once the record exists.
+func (uc *UseCase) resolveGUID(ctx context.Context, d *dto.Device, stored *entity.Device) (string, error) {
+	if d.Hostname == "" || d.Username == "" || d.Password == "" {
+		return "", ValidationError{}.Wrap("Insert", "resolveGUID",
+			"guid was omitted, so hostname, username, and password are required to read the AMT UUID from the device")
+	}
+
+	probe := *stored
+	probe.GUID = "resolve-" + uuid.New().String()
+	// The lookup always goes to the hostname. With an MPS username the client
+	// would look for a CIRA connection under the throwaway guid and find none.
+	probe.MPSUsername = ""
+
+	defer uc.device.DestroyWsmanClient(dto.Device{GUID: probe.GUID})
+
+	client, err := uc.device.SetupWsmanClient(ctx, probe, false, true)
+	if err != nil {
+		return "", uc.probeFailed(d.Hostname, err)
+	}
+
+	amtUUID, err := client.GetUUID()
+	if err != nil {
+		return "", uc.probeFailed(d.Hostname, err)
+	}
+
+	amtUUID = strings.ToLower(strings.TrimSpace(amtUUID))
+	if amtUUID == "" {
+		return "", ValidationError{}.Wrap("Insert", "resolveGUID", d.Hostname+" returned an empty AMT UUID")
+	}
+
+	return amtUUID, nil
+}
+
+// probeFailed logs the raw lookup error for support and returns the short
+// message shown to the caller.
+func (uc *UseCase) probeFailed(hostname string, err error) error {
+	uc.log.Warn("AMT UUID lookup on " + hostname + " failed: " + err.Error())
+
+	return ValidationError{}.Wrap("Insert", "resolveGUID", describeProbeFailure(hostname, err))
+}
+
+// probeFailureHints maps substrings of the raw lookup error to the one short
+// sentence shown to the user; the first match wins.
+var probeFailureHints = []struct {
+	markers  []string
+	guidance func(host string) string
+}{
+	{
+		// The device accepted the connection and then dropped it. CIRA is one
+		// known reason, so it is offered as a possibility, not stated as fact.
+		markers: []string{"forcibly closed", "connection reset"},
+		guidance: func(host string) string {
+			return host + " closed the connection before answering. One possible cause is that the device is configured for CIRA."
+		},
+	},
+	{
+		markers: []string{"refused"},
+		guidance: func(host string) string {
+			return host + " refused the connection. Check Use TLS, AMT activation, and whether the device uses CIRA."
+		},
+	},
+	{
+		markers: []string{"401", "unauthorized", "authentication", "digest"},
+		guidance: func(host string) string {
+			return host + " rejected the AMT username or password."
+		},
+	},
+	{
+		markers: []string{"tls", "certificate", "x509", "handshake"},
+		guidance: func(host string) string {
+			return "The secure connection to " + host + " failed. Check Use TLS and Allow Self-Signed Certificates."
+		},
+	},
+	{
+		markers: []string{"timeout", "timed out", "no route", "unreachable", "no such host", "failed to respond", "did not properly respond"},
+		guidance: func(host string) string {
+			return host + " could not be reached. Check the hostname and the network."
+		},
+	},
+}
+
+// describeProbeFailure turns the error from the AMT UUID lookup into one short
+// sentence that names the likely cause. The raw error is not included: it can
+// carry the device's whole reply, so the caller logs it instead.
+func describeProbeFailure(host string, err error) string {
+	cause := strings.ToLower(err.Error())
+
+	for _, hint := range probeFailureHints {
+		for _, marker := range hint.markers {
+			if strings.Contains(cause, marker) {
+				return hint.guidance(host)
+			}
+		}
+	}
+
+	return "Console could not read the AMT UUID from " + host + "."
 }

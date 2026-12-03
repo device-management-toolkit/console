@@ -277,3 +277,37 @@ func TestSetupWsmanClientSlowDeviceDoesNotDelayOthers(t *testing.T) { //nolint:p
 		t.Fatal("a slow device is still delaying every other device's setup (#1247)")
 	}
 }
+
+// TestCheckEncodedUUID: only 16 base64-encoded bytes may reach the library's
+// UUID decoder, which would panic on anything shorter.
+func TestCheckEncodedUUID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		encoded string
+		wantErr bool
+	}{
+		{"sixteen bytes", "AAECAwQFBgcICQoLDA0ODw==", false},
+		{"empty reply", "", true},
+		{"too short", "AAEC", true},
+		{"not base64", "not base64!", true},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkEncodedUUID(tt.encoded)
+			if tt.wantErr {
+				require.ErrorIs(t, err, ErrInvalidAMTUUID)
+
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}
