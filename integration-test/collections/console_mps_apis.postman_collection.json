@@ -2441,6 +2441,82 @@
 					"response": []
 				},
 				{
+					"name": "Resolve Device GUID while unreachable",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 400\", function () {\r",
+									"    pm.response.to.have.status(400);\r",
+									"});\r",
+									"pm.test(\"Response says why the lookup failed\", function () {\r",
+									"    var jsonData = pm.response.json();\r",
+									"    pm.expect(jsonData.message).to.be.a(\"string\").and.not.empty;\r",
+									"})"
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices/resolve/{{unresolvedGuid}}",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices",
+								"resolve",
+								"{{unresolvedGuid}}"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Resolve Device GUID not found",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 404\", function () {\r",
+									"    pm.response.to.have.status(404);\r",
+									"})"
+								],
+								"type": "text/javascript",
+								"packages": {}
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices/resolve/143e4567-e89b-12d3-a456-4266141740ff",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices",
+								"resolve",
+								"143e4567-e89b-12d3-a456-4266141740ff"
+							]
+						}
+					},
+					"response": []
+				},
+				{
 					"name": "Delete Device with placeholder guid",
 					"event": [
 						{

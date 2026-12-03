@@ -12,11 +12,13 @@ import (
 	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/mocks"
+	"github.com/device-management-toolkit/console/internal/repoerrors"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
 )
 
 const (
 	unresolvedTenant   = "tenant-id-456"
+	placeholderGUID    = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	resolvedAMTUUID    = "4c4c4544-0046-3510-8050-c2c04f365033"
 	unresolvedInfoJSON = `{"guidUnresolved":true}`
 )
@@ -149,6 +151,165 @@ func TestInsert_AllowUnresolved(t *testing.T) {
 			DeviceInfo: &dto.DeviceInfo{GUIDUnresolved: &marker},
 		})
 		require.NoError(t, err)
+	})
+}
+
+func TestResolveGUID(t *testing.T) {
+	t.Parallel()
+
+	placeholder := func() *entity.Device {
+		return &entity.Device{
+			GUID: placeholderGUID, TenantID: unresolvedTenant, Hostname: "10.0.0.5", Username: "admin",
+			Password: "encrypted", ID: "record-id", DeviceInfo: unresolvedInfoJSON,
+		}
+	}
+
+	// lookup wires the WSMAN probe to return amtUUID or err.
+	lookup := func(t *testing.T, management *mocks.MockWSMAN, amtUUID string, err error) {
+		t.Helper()
+
+		client := mocks.NewMockManagement(gomock.NewController(t))
+
+		management.EXPECT().SetupWsmanClient(context.Background(), gomock.Any(), false, true).Return(client, nil)
+		client.EXPECT().GetUUID().Return(amtUUID, err)
+	}
+
+	t.Run("returns not found for a missing device", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().GetByID(context.Background(), placeholderGUID, unresolvedTenant).Return(nil, nil)
+
+		_, err := useCase.ResolveGUID(context.Background(), placeholderGUID, unresolvedTenant)
+		require.ErrorIs(t, err, devices.ErrNotFound)
+	})
+
+	t.Run("leaves a device with a real guid alone", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().
+			GetByID(context.Background(), resolvedAMTUUID, unresolvedTenant).
+			Return(&entity.Device{GUID: resolvedAMTUUID, TenantID: unresolvedTenant}, nil)
+
+		got, err := useCase.ResolveGUID(context.Background(), resolvedAMTUUID, unresolvedTenant)
+		require.NoError(t, err)
+		require.Equal(t, resolvedAMTUUID, got.GUID)
+	})
+
+	t.Run("reports why the lookup failed and changes nothing", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, management := devicesTest(t)
+
+		repo.EXPECT().GetByID(context.Background(), placeholderGUID, unresolvedTenant).Return(placeholder(), nil)
+		lookup(t, management, "", errLookupTimeout)
+		management.EXPECT().DestroyWsmanClient(gomock.Any())
+
+		// gomock fails the test on any write: the placeholder must stay as it is.
+		_, err := useCase.ResolveGUID(context.Background(), placeholderGUID, unresolvedTenant)
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+		require.Contains(t, validationErr.Console.FriendlyMessage(), "could not be reached")
+	})
+
+	t.Run("stops when the placeholder was moved or deleted meanwhile", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, management := devicesTest(t)
+
+		repo.EXPECT().GetByID(context.Background(), placeholderGUID, unresolvedTenant).Return(placeholder(), nil)
+		lookup(t, management, resolvedAMTUUID, nil)
+		management.EXPECT().DestroyWsmanClient(gomock.Any())
+		repo.EXPECT().GetByID(context.Background(), resolvedAMTUUID, unresolvedTenant).Return(nil, nil)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, nil)
+		repo.EXPECT().ChangeGUID(context.Background(), placeholderGUID, resolvedAMTUUID, unresolvedTenant).Return(false, nil)
+
+		// gomock fails the test on any repo.Update call: nothing may be written
+		// under the AMT UUID by a request that no longer owns the placeholder.
+		_, err := useCase.ResolveGUID(context.Background(), placeholderGUID, unresolvedTenant)
+		require.ErrorIs(t, err, devices.ErrNotFound)
+	})
+
+	t.Run("moves the record to the AMT UUID and clears the marker", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, management := devicesTest(t)
+
+		repo.EXPECT().GetByID(context.Background(), placeholderGUID, unresolvedTenant).Return(placeholder(), nil)
+		lookup(t, management, "4C4C4544-0046-3510-8050-C2C04F365033", nil)
+		management.EXPECT().DestroyWsmanClient(gomock.Any()).Times(2)
+		repo.EXPECT().GetByID(context.Background(), resolvedAMTUUID, unresolvedTenant).Return(nil, nil)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, nil)
+		repo.EXPECT().ChangeGUID(context.Background(), placeholderGUID, resolvedAMTUUID, unresolvedTenant).Return(true, nil)
+		repo.EXPECT().
+			Update(context.Background(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, d *entity.Device) (bool, error) {
+				require.Equal(t, resolvedAMTUUID, d.GUID)
+				require.False(t, guidUnresolved(t, d.DeviceInfo))
+				require.NotEmpty(t, d.LastUpdated)
+
+				return true, nil
+			})
+		repo.EXPECT().
+			GetByID(context.Background(), resolvedAMTUUID, unresolvedTenant).
+			Return(&entity.Device{GUID: resolvedAMTUUID, TenantID: unresolvedTenant, ID: "record-id"}, nil)
+
+		got, err := useCase.ResolveGUID(context.Background(), placeholderGUID, unresolvedTenant)
+		require.NoError(t, err)
+		require.Equal(t, resolvedAMTUUID, got.GUID)
+		require.Equal(t, "record-id", got.ID)
+	})
+
+	t.Run("conflicts when a live record already has the AMT UUID", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, management := devicesTest(t)
+
+		repo.EXPECT().GetByID(context.Background(), placeholderGUID, unresolvedTenant).Return(placeholder(), nil)
+		lookup(t, management, resolvedAMTUUID, nil)
+		management.EXPECT().DestroyWsmanClient(gomock.Any())
+		repo.EXPECT().
+			GetByID(context.Background(), resolvedAMTUUID, unresolvedTenant).
+			Return(&entity.Device{GUID: resolvedAMTUUID, TenantID: unresolvedTenant}, nil)
+
+		_, err := useCase.ResolveGUID(context.Background(), placeholderGUID, unresolvedTenant)
+
+		var notUnique repoerrors.NotUniqueError
+
+		require.ErrorAs(t, err, &notUnique)
+		require.Contains(t, notUnique.Console.FriendlyMessage(), resolvedAMTUUID)
+	})
+
+	t.Run("restores a soft-deleted record that has the AMT UUID", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, management := devicesTest(t)
+
+		repo.EXPECT().GetByID(context.Background(), placeholderGUID, unresolvedTenant).Return(placeholder(), nil)
+		lookup(t, management, resolvedAMTUUID, nil)
+		management.EXPECT().DestroyWsmanClient(gomock.Any()).Times(2)
+		repo.EXPECT().GetByID(context.Background(), resolvedAMTUUID, unresolvedTenant).Return(nil, nil)
+		repo.EXPECT().
+			Restore(context.Background(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, d *entity.Device) (bool, error) {
+				require.Equal(t, resolvedAMTUUID, d.GUID)
+				require.Equal(t, "10.0.0.5", d.Hostname)
+
+				return true, nil
+			})
+		repo.EXPECT().Delete(context.Background(), placeholderGUID, unresolvedTenant).Return(true, nil)
+		repo.EXPECT().
+			GetByID(context.Background(), resolvedAMTUUID, unresolvedTenant).
+			Return(&entity.Device{GUID: resolvedAMTUUID, TenantID: unresolvedTenant, ID: "old-id"}, nil)
+
+		got, err := useCase.ResolveGUID(context.Background(), placeholderGUID, unresolvedTenant)
+		require.NoError(t, err)
+		require.Equal(t, "old-id", got.ID)
 	})
 }
 

@@ -142,3 +142,13 @@ func TestRegisterDeviceRoutes_PasswordChangeContract(t *testing.T) {
 	require.Contains(t, string(specBytes), "newPassword")
 	require.Contains(t, string(specBytes), "confirmPassword")
 }
+
+func TestResolveDeviceGUID_ExampleReturnsADevice(t *testing.T) {
+	t.Parallel()
+
+	f := newTestAdapter()
+
+	device, err := f.resolveDeviceGUID(nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, device.GUID)
+}
