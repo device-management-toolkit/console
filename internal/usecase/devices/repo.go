@@ -586,3 +586,127 @@ func describeProbeFailure(host string, err error) string {
 
 	return "Console could not read the AMT UUID from " + host + "."
 }
+
+// ResolveGUID retries the AMT UUID lookup for a device that was added under a
+// placeholder guid (deviceInfo.guidUnresolved) and returns the device as it
+// stands afterwards:
+//   - not a placeholder: unchanged;
+//   - the AMT UUID still cannot be read: a validation error with the reason,
+//     nothing changes;
+//   - AMT UUID read and unused: the record moves to that guid, same id;
+//   - AMT UUID belongs to a soft-deleted record: that record is restored with
+//     this record's details and the placeholder is removed;
+//   - AMT UUID belongs to a live record: a conflict error, nothing changes.
+func (uc *UseCase) ResolveGUID(ctx context.Context, guid, tenantID string) (*dto.Device, error) {
+	stored, err := uc.repo.GetByID(ctx, strings.ToLower(guid), tenantID)
+	if err != nil {
+		return nil, ErrDatabase.Wrap("ResolveGUID", "uc.repo.GetByID", err)
+	}
+
+	if stored == nil || stored.GUID == "" {
+		return nil, ErrNotFound
+	}
+
+	info, err := unmarshalDeviceInfo(stored.DeviceInfo, stored.GUID)
+	if err != nil {
+		return nil, err
+	}
+
+	if info == nil || info.GUIDUnresolved == nil || !*info.GUIDUnresolved {
+		return uc.entityToDTO(stored)
+	}
+
+	// A failed lookup is reported with the same short reason as on add. The
+	// record is not touched and stays a placeholder.
+	amtUUID, err := uc.resolveGUID(ctx, stored.Hostname, stored)
+	if err != nil {
+		return nil, err
+	}
+
+	placeholderGUID := stored.GUID
+
+	info.GUIDUnresolved = nil
+
+	stored.DeviceInfo, err = marshalDeviceInfo(info)
+	if err != nil {
+		return nil, err
+	}
+
+	stored.LastUpdated = time.Now().UTC().Format(time.RFC3339Nano)
+
+	if err := uc.moveToResolvedGUID(ctx, stored, amtUUID); err != nil {
+		return nil, err
+	}
+
+	uc.device.DestroyWsmanClient(dto.Device{GUID: placeholderGUID})
+
+	return uc.GetByID(ctx, amtUUID, tenantID, false)
+}
+
+// moveToResolvedGUID re-keys d, a placeholder record whose marker the caller
+// has already cleared, to the AMT UUID that was just read from the device.
+func (uc *UseCase) moveToResolvedGUID(ctx context.Context, d *entity.Device, amtUUID string) error {
+	placeholderGUID := d.GUID
+
+	if amtUUID != placeholderGUID {
+		restored, err := uc.claimResolvedGUID(ctx, d, amtUUID)
+		if err != nil || restored {
+			return err
+		}
+	}
+
+	if _, err := uc.repo.Update(ctx, d); err != nil {
+		return ErrDatabase.Wrap("ResolveGUID", "uc.repo.Update", err)
+	}
+
+	return nil
+}
+
+// claimResolvedGUID gives d the AMT UUID in place of its placeholder guid. A
+// live record under that UUID is a conflict. A soft-deleted one is restored
+// with d's details and the placeholder is dropped, the same rule as adding a
+// device whose guid was soft-deleted; restored then reports that d is already
+// written.
+func (uc *UseCase) claimResolvedGUID(ctx context.Context, d *entity.Device, amtUUID string) (restored bool, err error) {
+	placeholderGUID := d.GUID
+
+	existing, err := uc.repo.GetByID(ctx, amtUUID, d.TenantID)
+	if err != nil {
+		return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.GetByID", err)
+	}
+
+	if existing != nil && existing.GUID != "" {
+		conflict := repoerrors.NotUniqueError{Console: ErrDeviceUseCase}
+		conflict.Console.Message = "this device is already registered as " + amtUUID
+
+		return false, conflict
+	}
+
+	d.GUID = amtUUID
+
+	restored, err = uc.repo.Restore(ctx, d)
+	if err != nil {
+		return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.Restore", err)
+	}
+
+	if restored {
+		if _, err := uc.repo.Delete(ctx, placeholderGUID, d.TenantID); err != nil {
+			return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.Delete", err)
+		}
+
+		return true, nil
+	}
+
+	moved, err := uc.repo.ChangeGUID(ctx, placeholderGUID, amtUUID, d.TenantID)
+	if err != nil {
+		return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.ChangeGUID", err)
+	}
+
+	// Another request moved or deleted the placeholder after it was read.
+	// Writing d now would land on a record this request does not own.
+	if !moved {
+		return false, ErrNotFound
+	}
+
+	return false, nil
+}

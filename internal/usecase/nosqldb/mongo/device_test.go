@@ -732,3 +732,49 @@ func TestDeviceRepo_Restore_NoDeletedMatch(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 }
+
+// TestDeviceRepo_ChangeGUID_SetsOnlyTheGUID: the update is keyed by the old
+// guid and tenant and writes nothing but the new guid.
+func TestDeviceRepo_ChangeGUID_SetsOnlyTheGUID(t *testing.T) {
+	t.Parallel()
+
+	db, md, cc := newMonitoredDB(t)
+	md.AddResponses(updateResponse(1))
+
+	repo := mongo.NewDeviceRepo(db)
+
+	ok, err := repo.ChangeGUID(context.Background(), "g1", "g2", "t1")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	cmd, found := cc.byName("update")
+	require.True(t, found, "expected an update command to be sent")
+
+	set := updateSetKeys(t, cmd)
+	require.Contains(t, set, "guid")
+	require.Len(t, set, 1, "ChangeGUID must touch nothing but the guid")
+
+	filter := updateFilterKeys(t, cmd)
+	require.Contains(t, filter, "guid")
+	require.Contains(t, filter, "tenantid")
+	require.Contains(t, filter, "isdeleted", "a soft-deleted document must not be moved")
+}
+
+// TestDeviceRepo_ChangeGUID_NoMatch: a missing device, or an identifier that
+// is not well-formed, reports false without error.
+func TestDeviceRepo_ChangeGUID_NoMatch(t *testing.T) {
+	t.Parallel()
+
+	db, md := newMockedDB(t)
+	md.AddResponses(updateResponse(0))
+
+	repo := mongo.NewDeviceRepo(db)
+
+	ok, err := repo.ChangeGUID(context.Background(), "g1", "g2", "t1")
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	ok, err = repo.ChangeGUID(context.Background(), "g1", "bad guid$", "t1")
+	require.NoError(t, err)
+	require.False(t, ok)
+}

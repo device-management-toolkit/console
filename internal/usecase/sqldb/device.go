@@ -817,3 +817,35 @@ func (r *DeviceRepo) SoftDelete(_ context.Context, guid, tenantID string) (bool,
 
 	return rowsAffected > 0, nil
 }
+
+// ChangeGUID moves a live device record from oldGUID to newGUID in one
+// statement. It returns false when no live record matches oldGUID, which
+// includes one deleted since the caller read it, and ErrDeviceNotUnique when
+// another record already uses newGUID.
+func (r *DeviceRepo) ChangeGUID(_ context.Context, oldGUID, newGUID, tenantID string) (bool, error) {
+	sqlQuery, args, err := r.Builder.
+		Update("devices").
+		Set("guid", newGUID).
+		Where("guid = ? AND tenantid = ?", oldGUID, tenantID).
+		Where(liveWhere).
+		ToSql()
+	if err != nil {
+		return false, ErrDeviceDatabase.Wrap("ChangeGUID", "r.Builder", err)
+	}
+
+	res, err := r.Pool.ExecContext(context.Background(), sqlQuery, args...)
+	if err != nil {
+		if db.CheckNotUnique(err) {
+			return false, ErrDeviceNotUnique
+		}
+
+		return false, ErrDeviceDatabase.Wrap("ChangeGUID", "r.Pool.Exec", err)
+	}
+
+	rowsAffected, err := res.RowsAffected()
+	if err != nil {
+		return false, ErrDeviceDatabase.Wrap("ChangeGUID", "res.RowsAffected", err)
+	}
+
+	return rowsAffected > 0, nil
+}
