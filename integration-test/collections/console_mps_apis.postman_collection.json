@@ -1873,7 +1873,23 @@
 					"response": []
 				},
 				{
+					"name": "Get Last BIOS Erase Status",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"description": "Status is one of pending, succeeded, failed, or unknown. Optional biosStatus and biosDetail expose the raw BIOS words, including zero. In Progress (1) maps to pending; Not Updated (2) maps to unknown. Last BIOS boot result, not operation-specific. A succeeded status means BIOS reported the last boot completed without error; it does not confirm completion of the current erase request. Password/authentication failures are reported as failed; unknown or unreachable does not mean success.",
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v2/amt/boot/remoteErase/{{deviceId}}/status",
+							"protocol": "{{protocol}}",
+							"host": ["{{host}}"],
+							"path": ["api", "v2", "amt", "boot", "remoteErase", "{{deviceId}}", "status"]
+						}
+					},
+					"response": []
+				},
+				{
 					"name": "Set Remote Erase Options",
+					"description": "ssdPassword and psid are used only when secureEraseAllSSDs=true and are ignored otherwise. SSD master passwords are limited to 64 bytes with no separate character limit; PSID remains limited to 64 bytes.",
 					"event": [
 						{
 							"listen": "test",
@@ -1899,7 +1915,7 @@
 						"header": [],
 						"body": {
 							"mode": "raw",
-							"raw": "{\r\n    \"secureEraseAllSSDs\": true,\r\n    \"tpmClear\": false,\r\n    \"restoreBIOSToEOM\": false,\r\n    \"unconfigureCSME\": false,\r\n    \"ssdPassword\": \"\"\r\n}",
+							"raw": "{\r\n    \"secureEraseAllSSDs\": true,\r\n    \"tpmClear\": false,\r\n    \"restoreBIOSToEOM\": false,\r\n    \"unconfigureCSME\": false,\r\n    \"ssdPassword\": \"\",\r\n    \"psid\": \"\"\r\n}",
 							"options": {
 								"raw": {
 									"language": "json"
@@ -1921,6 +1937,75 @@
 								"{{deviceId}}"
 							]
 						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "Remote Erase Credential Validation",
+			"item": [
+				{
+					"name": "Ignore SSD Password Without SSD Erase",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Credentials without SSD erase are ignored and reach device lookup\", function () {",
+									"    pm.response.to.have.status(404);",
+									"    pm.expect(pm.response.json().error).to.eq(\"Error not found\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"secureEraseAllSSDs\": false,\r\n    \"tpmClear\": true,\r\n    \"ssdPassword\": \"test-password\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": "{{protocol}}://{{host}}/api/v1/amt/boot/remoteErase/{{deviceId}}"
+					},
+					"response": []
+				},
+				{
+					"name": "Ignore PSID Without SSD Erase",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Credentials without SSD erase are ignored and reach device lookup\", function () {",
+									"    pm.response.to.have.status(404);",
+									"    pm.expect(pm.response.json().error).to.eq(\"Error not found\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"secureEraseAllSSDs\": false,\r\n    \"unconfigureCSME\": true,\r\n    \"psid\": \"test-psid\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": "{{protocol}}://{{host}}/api/v1/amt/boot/remoteErase/{{deviceId}}"
 					},
 					"response": []
 				}
@@ -3218,6 +3303,59 @@
 		{
 			"name": "Session",
 			"item": [
+				{
+					"name": "Authorize issues a token",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {\r",
+									"    pm.response.to.have.status(200);\r",
+									"});\r",
+									"\r",
+									"pm.test(\"Response has a token field\", function () {\r",
+									"    var json = pm.response.json();\r",
+									"    pm.expect(json).to.have.property(\"token\");\r",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"username\": \"{{adminUsername}}\",\n    \"password\": \"{{adminPassword}}\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/authorize",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"authorize"
+							]
+						},
+						"description": "Authenticates and returns an access token.\n\nThe token is returned in the body for Authorization: Bearer clients, and also set as an HttpOnly session cookie so browsers need not store it. When auth.disabled is true (as in this test environment), any credentials are accepted and token is an empty string.\n\nWith auth enabled: returns 401 Unauthorized for invalid credentials."
+					},
+					"response": []
+				},
 				{
 					"name": "Logout clears session cookies",
 					"event": [
