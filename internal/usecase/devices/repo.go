@@ -344,18 +344,20 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]
 }
 
 func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, error) {
+	// Server-managed: only Console marks a guid as a placeholder.
+	if d.DeviceInfo != nil {
+		d.DeviceInfo.GUIDUnresolved = nil
+	}
+
 	d1, err := uc.dtoToEntity(d)
 	if err != nil {
 		return nil, err
 	}
 
 	if d1.GUID == "" {
-		resolved, err := uc.resolveGUID(ctx, d, d1)
-		if err != nil {
+		if err := uc.assignGUID(ctx, d, d1); err != nil {
 			return nil, err
 		}
-
-		d1.GUID = resolved
 	}
 
 	if err := resolveConnectionType(d1); err != nil {
@@ -445,17 +447,55 @@ func (uc *UseCase) restoreDeleted(ctx context.Context, d *entity.Device, insertE
 	return restored, nil
 }
 
+// assignGUID gives a device that was added without a guid its key. Normally
+// that is the AMT UUID read from the device. When the lookup fails and the
+// caller asked for it (d.AllowUnresolved), the device is saved under a
+// generated placeholder guid and marked guidUnresolved, so the lookup can be
+// retried later; otherwise the lookup error is returned and nothing is saved.
+func (uc *UseCase) assignGUID(ctx context.Context, d *dto.Device, stored *entity.Device) error {
+	if d.Hostname == "" || d.Username == "" || d.Password == "" {
+		return ValidationError{}.Wrap("Insert", "resolveGUID",
+			"guid was omitted, so hostname, username, and password are required to read the AMT UUID from the device")
+	}
+
+	resolved, err := uc.resolveGUID(ctx, d.Hostname, stored)
+	if err == nil {
+		stored.GUID = resolved
+
+		return nil
+	}
+
+	if !d.AllowUnresolved {
+		return err
+	}
+
+	uc.log.Warn("device added under a placeholder guid; AMT UUID lookup failed: " + err.Error())
+
+	info := dto.DeviceInfo{}
+	if d.DeviceInfo != nil {
+		info = *d.DeviceInfo
+	}
+
+	unresolved := true
+	info.GUIDUnresolved = &unresolved
+
+	deviceInfo, err := marshalDeviceInfo(&info)
+	if err != nil {
+		return err
+	}
+
+	stored.GUID = uuid.New().String()
+	stored.DeviceInfo = deviceInfo
+
+	return nil
+}
+
 // resolveGUID reads the AMT UUID from a device that was added without a guid,
 // so the record is keyed by the hardware identity that rpc-go and CIRA present
 // later rather than by a generated value nothing can ever match. The probe
 // client is cached under a throwaway key for the lookup only and evicted
 // afterwards; the real client is created on demand once the record exists.
-func (uc *UseCase) resolveGUID(ctx context.Context, d *dto.Device, stored *entity.Device) (string, error) {
-	if d.Hostname == "" || d.Username == "" || d.Password == "" {
-		return "", ValidationError{}.Wrap("Insert", "resolveGUID",
-			"guid was omitted, so hostname, username, and password are required to read the AMT UUID from the device")
-	}
-
+func (uc *UseCase) resolveGUID(ctx context.Context, hostname string, stored *entity.Device) (string, error) {
 	probe := *stored
 	probe.GUID = "resolve-" + uuid.New().String()
 	// The lookup always goes to the hostname. With an MPS username the client
@@ -466,17 +506,17 @@ func (uc *UseCase) resolveGUID(ctx context.Context, d *dto.Device, stored *entit
 
 	client, err := uc.device.SetupWsmanClient(ctx, probe, false, true)
 	if err != nil {
-		return "", uc.probeFailed(d.Hostname, err)
+		return "", uc.probeFailed(hostname, err)
 	}
 
 	amtUUID, err := client.GetUUID()
 	if err != nil {
-		return "", uc.probeFailed(d.Hostname, err)
+		return "", uc.probeFailed(hostname, err)
 	}
 
 	amtUUID = strings.ToLower(strings.TrimSpace(amtUUID))
 	if amtUUID == "" {
-		return "", ValidationError{}.Wrap("Insert", "resolveGUID", d.Hostname+" returned an empty AMT UUID")
+		return "", ValidationError{}.Wrap("Insert", "resolveGUID", hostname+" returned an empty AMT UUID")
 	}
 
 	return amtUUID, nil
