@@ -93,6 +93,11 @@ func NewRouter(handler *gin.Engine, l logger.Interface, t usecase.Usecases, cfg 
 		v2.NewAmtRoutes(h3, t.Devices, l)
 	}
 
+	h4 := protected.Group("/v2/admin")
+	{
+		v2.NewProfileRoutes(h4, t.Profiles, l)
+	}
+
 	v1.NewPackageRoutes(protected, packaging.New(cfg, l), l)
 }
 

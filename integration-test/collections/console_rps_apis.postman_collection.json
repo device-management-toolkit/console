@@ -6663,6 +6663,145 @@
 							"response": []
 						},
 						{
+							"name": "export profile v2 - key withheld",
+							"description": "Rate-limited by the direct client IP. Excess requests return 429 with a Retry-After header.",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											"pm.test(\"Status code is 200\", function () {\r",
+											"    pm.response.to.have.status(200);\r",
+											"});\r",
+											"\r",
+											"pm.test(\"Response is not cacheable\", function () {\r",
+											"    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store\");\r",
+											"});\r",
+											"\r",
+											"pm.test(\"Export returns keyId but not key\", function () {\r",
+											"    var jsonData = pm.response.json();\r",
+											"    pm.expect(jsonData.filename).to.eql(\"acm.yaml\");\r",
+											"    pm.expect(jsonData.content).to.not.be.empty;\r",
+											"    pm.expect(jsonData.keyId).to.not.be.empty;\r",
+											"    pm.expect(jsonData.keyExpiresAt).to.not.be.empty;\r",
+											"    pm.expect(jsonData).to.not.have.property('key');\r",
+											"    pm.environment.set(\"exportKeyId\", jsonData.keyId);\r",
+											"});"
+										],
+										"type": "text/javascript",
+										"packages": {},
+										"requests": {}
+									}
+								}
+							],
+							"request": {
+								"method": "GET",
+								"header": [],
+								"url": {
+									"raw": "{{protocol}}://{{host}}/api/v2/admin/profiles/export/acm",
+									"protocol": "{{protocol}}",
+									"host": [
+										"{{host}}"
+									],
+									"path": [
+										"api",
+										"v2",
+										"admin",
+										"profiles",
+										"export",
+										"acm"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "claim profile export key v2",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											"pm.test(\"Status code is 200\", function () {\r",
+											"    pm.response.to.have.status(200);\r",
+											"});\r",
+											"\r",
+											"pm.test(\"Response is not cacheable\", function () {\r",
+											"    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store\");\r",
+											"});\r",
+											"\r",
+											"pm.test(\"Key is returned\", function () {\r",
+											"    pm.expect(pm.response.json().key).to.not.be.empty;\r",
+											"});"
+										],
+										"type": "text/javascript",
+										"packages": {},
+										"requests": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"url": {
+									"raw": "{{protocol}}://{{host}}/api/v2/admin/profiles/export/keys/{{exportKeyId}}",
+									"protocol": "{{protocol}}",
+									"host": [
+										"{{host}}"
+									],
+									"path": [
+										"api",
+										"v2",
+										"admin",
+										"profiles",
+										"export",
+										"keys",
+										"{{exportKeyId}}"
+									]
+								}
+							},
+							"response": []
+						},
+						{
+							"name": "claim profile export key v2 - already claimed",
+							"event": [
+								{
+									"listen": "test",
+									"script": {
+										"exec": [
+											"pm.test(\"Status code is 404\", function () {\r",
+											"    pm.response.to.have.status(404);\r",
+											"});"
+										],
+										"type": "text/javascript",
+										"packages": {},
+										"requests": {}
+									}
+								}
+							],
+							"request": {
+								"method": "POST",
+								"header": [],
+								"url": {
+									"raw": "{{protocol}}://{{host}}/api/v2/admin/profiles/export/keys/{{exportKeyId}}",
+									"protocol": "{{protocol}}",
+									"host": [
+										"{{host}}"
+									],
+									"path": [
+										"api",
+										"v2",
+										"admin",
+										"profiles",
+										"export",
+										"keys",
+										"{{exportKeyId}}"
+									]
+								}
+							},
+							"response": []
+						},
+						{
 							"name": "export profile - domain not found",
 							"event": [
 								{

@@ -301,6 +301,8 @@ func TestProfileRoutes(t *testing.T) { //nolint:gocognit // this is a test funct
 					err := json.Unmarshal(w.Body.Bytes(), &actualResponse)
 					require.NoError(t, err)
 					require.Equal(t, response, actualResponse)
+					require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+					require.Equal(t, "no-cache", w.Header().Get("Pragma"))
 				} else {
 					// For other responses
 					jsonBytes, err := json.Marshal(tc.response)

@@ -1,9 +1,12 @@
 package usecase
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -100,7 +103,14 @@ func TestUsecases(t *testing.T) {
 
 			assert.Equal(t, tc.expectedResult.Domains, uc.Domains)
 			assert.Equal(t, tc.expectedResult.Devices, uc.Devices)
-			assert.Equal(t, tc.expectedResult.Profiles, uc.Profiles)
+
+			if diff := cmp.Diff(tc.expectedResult.Profiles, uc.Profiles,
+				cmp.Exporter(func(reflect.Type) bool { return true }),
+				cmpopts.IgnoreFields(profiles.UseCase{}, "exportKeys"),
+			); diff != "" {
+				t.Errorf("Profiles mismatch (-want +got):\n%s", diff)
+			}
+
 			assert.Equal(t, tc.expectedResult.ProfileWiFiConfigs, uc.ProfileWiFiConfigs)
 			assert.Equal(t, tc.expectedResult.IEEE8021xProfiles, uc.IEEE8021xProfiles)
 			assert.Equal(t, tc.expectedResult.CIRAConfigs, uc.CIRAConfigs)

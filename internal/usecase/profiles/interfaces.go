@@ -2,6 +2,7 @@ package profiles
 
 import (
 	"context"
+	"time"
 
 	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
@@ -25,5 +26,7 @@ type (
 		Update(ctx context.Context, p *dto.Profile, fields map[string]bool) (*dto.Profile, error)
 		Insert(ctx context.Context, p *dto.Profile) (*dto.Profile, error)
 		Export(ctx context.Context, profileName, domainName, tenantID string) (string, string, error)
+		ExportWithKeyID(ctx context.Context, profileName, domainName, tenantID string) (string, string, time.Time, error)
+		ClaimExportKey(ctx context.Context, keyID, tenantID string) (string, error)
 	}
 )

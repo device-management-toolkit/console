@@ -44,6 +44,16 @@ func TestErrorResponse_CIRADisabled(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
+func TestErrorResponse_ExportKeyStoreFull(t *testing.T) {
+	t.Parallel()
+
+	w := runErrorResponse(t, profiles.ErrExportKeyStoreFull)
+
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Equal(t, "60", w.Header().Get("Retry-After"))
+	assert.JSONEq(t, `{"error":"profile export key store is at capacity","message":"profile export key store is at capacity"}`, w.Body.String())
+}
+
 func TestErrorResponse_CertDomainSuffix(t *testing.T) {
 	t.Parallel()
 

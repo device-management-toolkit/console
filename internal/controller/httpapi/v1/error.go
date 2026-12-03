@@ -219,6 +219,13 @@ func handleTypedErrors(c *gin.Context, err error) {
 // errors.Is before the typed-error switch. Returns true if the error was handled.
 func handleSentinelErrors(c *gin.Context, err error) bool {
 	switch {
+	case errors.Is(err, profiles.ErrExportKeyStoreFull):
+		c.Header("Retry-After", "60")
+
+		msg := profiles.ErrExportKeyStoreFull.Error()
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, response{Error: msg, Message: msg})
+
+		return true
 	case errors.Is(err, profiles.ErrCIRADisabled):
 		c.AbortWithStatusJSON(http.StatusBadRequest, response{
 			Error:   profiles.ErrCIRADisabled.Error(),

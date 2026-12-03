@@ -118,6 +118,7 @@ func (r *profileRoutes) export(c *gin.Context) {
 		Key:      key,
 	}
 
+	middleware.SetNoStore(c)
 	c.JSON(http.StatusOK, response)
 }
 

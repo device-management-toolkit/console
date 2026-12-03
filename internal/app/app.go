@@ -21,6 +21,7 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi"
+	"github.com/device-management-toolkit/console/internal/controller/httpapi/middleware"
 	"github.com/device-management-toolkit/console/internal/controller/tcp/cira"
 	wsv1 "github.com/device-management-toolkit/console/internal/controller/ws/v1"
 	"github.com/device-management-toolkit/console/internal/usecase"
@@ -40,6 +41,7 @@ func Run(cfg *config.Config, log logger.Interface) {
 	// route standard and Gin logs through our JSON logger
 	logger.SetupStdLog(log)
 	logger.SetupGin(log)
+	middleware.WarnIfHTTPServerTLSDisabled(log, cfg.TLS.Enabled)
 	// Repositories — provider (postgres/sqlite/mongo) chosen by config.
 	repos, err := buildRepos(cfg, log)
 	if err != nil {
