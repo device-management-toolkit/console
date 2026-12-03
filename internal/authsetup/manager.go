@@ -41,6 +41,7 @@ type Manager struct {
 	mu        sync.Mutex // guards token and expiresAt, and serializes Bootstrap
 	token     string
 	expiresAt time.Time
+	done      chan struct{} // closed once Bootstrap succeeds
 }
 
 // NewManager issues a setup token. Call it only when both keyring entries are
@@ -51,7 +52,12 @@ func NewManager(store security.Storager) (*Manager, error) {
 		return nil, fmt.Errorf("generate setup token: %w", err)
 	}
 
-	m := &Manager{store: store, now: time.Now, token: base64.RawURLEncoding.EncodeToString(raw)}
+	m := &Manager{
+		store: store,
+		now:   time.Now,
+		token: base64.RawURLEncoding.EncodeToString(raw),
+		done:  make(chan struct{}),
+	}
 	m.expiresAt = m.now().Add(setupTokenLifetime)
 
 	return m, nil
@@ -123,8 +129,25 @@ func (m *Manager) Bootstrap(token, username, password, confirmation string) erro
 	}
 
 	m.token = ""
+	// Bootstrap succeeds at most once: the token is cleared under m.mu above.
+	close(m.done)
 
 	return nil
+}
+
+// Done returns a channel that is closed once setup has completed, so the tray
+// and terminal can announce it without polling.
+func (m *Manager) Done() <-chan struct{} {
+	return m.done
+}
+
+// Expired reports whether the pending token's lifetime has passed. Only a
+// restart issues a new token.
+func (m *Manager) Expired() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.token != "" && !m.now().Before(m.expiresAt)
 }
 
 func (m *Manager) keyringEmpty() (bool, error) {

@@ -96,6 +96,10 @@ func main() {
 		log.Fatal(err)
 	}
 
+	if setup != nil {
+		go announceSetupComplete(setup.Manager.Done())
+	}
+
 	// Run with system tray (if built with tray tag and --tray flag) or standard mode
 	if config.TrayMode && !trayBuildEnabled {
 		log.Fatal("--tray was specified but this binary was built without tray support. Rebuild with `make build-tray` (or `go build -tags=tray`).")
@@ -183,6 +187,15 @@ func logSetupURL(setupAPIBase, token string) {
 	}
 
 	log.Print(setupURLLogMessage(setupAPIBase, token, os.Getenv("NO_COLOR") == ""))
+}
+
+// setupCompleteMessage contains no secret, so it is safe in any log.
+const setupCompleteMessage = "First-run administrator setup is complete. Sign in to Console with the new credentials."
+
+// announceSetupComplete logs setupCompleteMessage once first-run setup completes.
+func announceSetupComplete(done <-chan struct{}) {
+	<-done
+	log.Print(setupCompleteMessage)
 }
 
 const setupTerminalRequiredMessage = "First-run administrator setup is pending. The one-time setup token is shown only " +

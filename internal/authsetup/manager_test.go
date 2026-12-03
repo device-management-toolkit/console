@@ -211,3 +211,39 @@ func TestBootstrapUsernameWriteFailure(t *testing.T) {
 	require.ErrorContains(t, manager.Bootstrap(manager.SetupToken(), testUser, testPassword, testPassword), "store administrator username")
 	require.Empty(t, store.values)
 }
+
+func TestDoneClosesOnlyAfterSuccessfulSetup(t *testing.T) {
+	t.Parallel()
+
+	manager, _ := newTestManager(t)
+
+	require.Error(t, manager.Bootstrap("nope", testUser, testPassword, testPassword))
+
+	select {
+	case <-manager.Done():
+		t.Fatal("Done must stay open after a failed attempt")
+	default:
+	}
+
+	require.NoError(t, manager.Bootstrap(manager.SetupToken(), testUser, testPassword, testPassword))
+
+	select {
+	case <-manager.Done():
+	default:
+		t.Fatal("Done must be closed after setup completes")
+	}
+}
+
+func TestExpired(t *testing.T) {
+	t.Parallel()
+
+	manager, _ := newTestManager(t)
+	require.False(t, manager.Expired())
+
+	manager.now = func() time.Time { return time.Now().Add(setupTokenLifetime + time.Second) }
+	require.True(t, manager.Expired())
+
+	manager.now = time.Now
+	require.NoError(t, manager.Bootstrap(manager.SetupToken(), testUser, testPassword, testPassword))
+	require.False(t, manager.Expired(), "a completed setup has no token left to expire")
+}

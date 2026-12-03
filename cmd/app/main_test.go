@@ -65,6 +65,21 @@ func TestLogSetupURL(t *testing.T) {
 	assert.Contains(t, output.String(), "interactive terminal")
 }
 
+func TestAnnounceSetupComplete(t *testing.T) { //nolint:paralleltest // replaces the global log output
+	var output bytes.Buffer
+
+	originalOutput := log.Writer()
+
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(originalOutput) })
+
+	done := make(chan struct{})
+	close(done)
+	announceSetupComplete(done)
+
+	assert.Contains(t, output.String(), setupCompleteMessage)
+}
+
 func TestSetupURLLogMessageCanBeColored(t *testing.T) {
 	t.Parallel()
 
