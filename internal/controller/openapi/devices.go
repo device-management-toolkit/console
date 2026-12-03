@@ -182,7 +182,10 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 			"(CIRA when mpsusername is set, otherwise Direct). A discovered device without mpsusername has none "+
 			"until it is managed. productType is optional client-supplied metadata. "+
 			"When guid is omitted, Console connects to the device with the supplied hostname and AMT credentials, "+
-			"reads the AMT UUID, and uses it as the guid; the request fails with 400 if the device cannot be reached."),
+			"reads the AMT UUID, and uses it as the guid; the request fails with 400 if the device cannot be reached. "+
+			"With allowUnresolved=true a failed lookup saves the device under a placeholder guid and sets "+
+			"deviceInfo.guidUnresolved."),
+		fuego.OptionQueryBool("allowUnresolved", "Save the device under a placeholder guid when the AMT UUID lookup fails"),
 		fuego.OptionDefaultStatusCode(http.StatusCreated),
 		protectedRouteOptions(),
 	)

@@ -322,7 +322,9 @@ func mergeDeviceFields(dst, src *dto.Device, fields map[string]bool) {
 
 func mergeDeviceInfo(dst, src *dto.Device, fields map[string]bool) {
 	if src.DeviceInfo == nil {
-		dst.DeviceInfo = nil
+		// A client may clear deviceInfo, but not the server-managed
+		// placeholder-guid marker stored in it.
+		dst.DeviceInfo = onlyGUIDMarker(dst.DeviceInfo)
 
 		return
 	}
@@ -353,14 +355,33 @@ func mergeDeviceInfo(dst, src *dto.Device, fields map[string]bool) {
 	}
 }
 
+// onlyGUIDMarker returns what is left of stored once a client clears
+// deviceInfo: the placeholder-guid marker when it is set, otherwise nothing.
+func onlyGUIDMarker(stored *dto.DeviceInfo) *dto.DeviceInfo {
+	if stored == nil || stored.GUIDUnresolved == nil {
+		return nil
+	}
+
+	return &dto.DeviceInfo{GUIDUnresolved: stored.GUIDUnresolved}
+}
+
 // replaceDeviceInfoPreservingImmutable replaces dst.DeviceInfo with src, keeping the
 // stored write-once fields (firstDiscovered/discovered) so they stay immutable.
 func replaceDeviceInfoPreservingImmutable(dst *dto.Device, src *dto.DeviceInfo) {
 	stored := dst.DeviceInfo
 	dst.DeviceInfo = src
 
+	// Server-managed: a client cannot set or clear the placeholder-guid marker.
+	if dst.DeviceInfo != nil {
+		dst.DeviceInfo.GUIDUnresolved = nil
+	}
+
 	if stored == nil {
 		return
+	}
+
+	if dst.DeviceInfo != nil {
+		dst.DeviceInfo.GUIDUnresolved = stored.GUIDUnresolved
 	}
 
 	if stored.FirstDiscovered != nil {
