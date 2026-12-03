@@ -66,7 +66,7 @@ func newKeyringTestEngine(t *testing.T) (*gin.Engine, memoryKeyring) {
 
 	config.ConsoleConfig = cfg
 
-	route := LoginRoute{Config: cfg, AdminAuth: adminauth.New(keyring, cfg.JWTKey, logger.New("error"))}
+	route := LoginRoute{Config: cfg, AdminAuth: adminauth.New(keyring, cfg.JWTKey, "", logger.New("error"))}
 
 	engine := gin.New()
 	engine.POST(testAuthorizeURL, route.Login)
@@ -177,7 +177,7 @@ func TestChangePasswordRejectsReuse(t *testing.T) {
 func TestPackageTokenAcceptedUntilPasswordChange(t *testing.T) {
 	engine, keyring := newKeyringTestEngine(t)
 
-	tag, err := adminauth.New(keyring, config.ConsoleConfig.JWTKey, logger.New("error")).Tag()
+	tag, err := adminauth.New(keyring, config.ConsoleConfig.JWTKey, "", logger.New("error")).Tag()
 	require.NoError(t, err)
 
 	packageToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
@@ -259,7 +259,7 @@ func TestKeyringFailuresAreStorageErrorsNotBadCredentials(t *testing.T) {
 
 	config.ConsoleConfig = cfg
 
-	route := LoginRoute{Config: cfg, AdminAuth: adminauth.New(failingKeyring{}, cfg.JWTKey, logger.New("error"))}
+	route := LoginRoute{Config: cfg, AdminAuth: adminauth.New(failingKeyring{}, cfg.JWTKey, "", logger.New("error"))}
 
 	engine := gin.New()
 	engine.POST(testAuthorizeURL, route.Login)

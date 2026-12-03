@@ -68,7 +68,7 @@ func newUseCase(t *testing.T) (*adminauth.UseCase, *memoryKeyring) {
 		secrets.KeyringAdminPasswordKey: hash,
 	}}
 
-	return adminauth.New(keyring, jwtKey, logger.New("error")), keyring
+	return adminauth.New(keyring, jwtKey, "", logger.New("error")), keyring
 }
 
 func TestAuthenticate(t *testing.T) {
@@ -106,7 +106,7 @@ func TestAuthenticate(t *testing.T) {
 func TestMissingKeyringEntriesAreNotStorageFailures(t *testing.T) {
 	t.Parallel()
 
-	uc := adminauth.New(&memoryKeyring{values: map[string]string{}}, jwtKey, logger.New("error"))
+	uc := adminauth.New(&memoryKeyring{values: map[string]string{}}, jwtKey, "", logger.New("error"))
 
 	_, err := uc.Authenticate(user, oldPass)
 	require.ErrorIs(t, err, adminauth.ErrInvalidCredentials)
@@ -132,6 +132,21 @@ func TestHashIsReadFromKeyringOnce(t *testing.T) {
 	}
 
 	require.Equal(t, reads, keyring.getCalls)
+}
+
+func TestStartupHashSurvivesALockedKeyring(t *testing.T) {
+	t.Parallel()
+
+	hash, err := secrets.GeneratePBKDF2Hash(oldPass)
+	require.NoError(t, err)
+
+	keyring := &memoryKeyring{values: map[string]string{secrets.KeyringAdminUsernameKey: user}, failGet: true}
+	uc := adminauth.New(keyring, jwtKey, hash, logger.New("error"))
+
+	tag, err := uc.Tag()
+	require.NoError(t, err)
+	require.True(t, uc.Valid(tag))
+	require.Zero(t, keyring.getCalls, "a startup hash must not need the keyring")
 }
 
 func TestValidRejectsEmptyUnknownAndUnreadable(t *testing.T) {

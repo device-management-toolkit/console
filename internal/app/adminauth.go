@@ -11,11 +11,12 @@ import (
 
 // newAdminAuth returns the keyring-backed administrator use case, or nil unless
 // standalone auth uses AUTH_SECRET_BACKEND=keyring. Config, disabled-auth and
-// OIDC deployments keep their existing behavior.
+// OIDC deployments keep their existing behavior. cfg.AdminPassword holds the
+// password hash read from the keyring at startup, or "" while setup is pending.
 func newAdminAuth(cfg *config.Config, log logger.Interface) adminauth.Feature {
 	if cfg.SecretBackend != "keyring" || cfg.Disabled || cfg.ClientID != "" {
 		return nil
 	}
 
-	return adminauth.New(security.NewKeyRingStorage(secrets.KeyringServiceName), cfg.JWTKey, log)
+	return adminauth.New(security.NewKeyRingStorage(secrets.KeyringServiceName), cfg.JWTKey, cfg.AdminPassword, log)
 }

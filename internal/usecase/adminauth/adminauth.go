@@ -69,12 +69,14 @@ type UseCase struct {
 
 var _ Feature = (*UseCase)(nil)
 
-// New returns a UseCase. The password hash is read from the keyring on first
-// use and then kept in memory, so protected requests do not touch the keyring.
-// A password change made through ChangePassword takes effect immediately; an
-// edit made to the keyring outside Console is picked up on the next start.
-func New(keyring Keyring, jwtKey string, l logger.Interface) *UseCase {
-	return &UseCase{keyring: keyring, jwtKey: jwtKey, l: l}
+// New returns a UseCase. storedHash is the password hash Console read from the
+// keyring at startup; it is kept in memory so protected requests do not touch
+// the keyring. When it is empty (first-run setup pending) the keyring is read
+// until a hash exists. A password change made through ChangePassword takes
+// effect immediately; an edit made to the keyring outside Console is picked up
+// on the next start.
+func New(keyring Keyring, jwtKey, storedHash string, l logger.Interface) *UseCase {
+	return &UseCase{keyring: keyring, jwtKey: jwtKey, hash: storedHash, l: l}
 }
 
 // tagFor is a keyed, non-reversible tag of a stored password hash.
@@ -171,7 +173,9 @@ func (u *UseCase) Valid(tag string) bool {
 	storedHash, err := u.loadHash()
 	if err != nil {
 		// A missing entry means no token can be valid; only real failures are logged.
-		_ = u.mapReadError(err, "Valid - read password hash")
+		if !errors.Is(err, security.ErrKeyNotFound) {
+			u.l.Error(err, "adminauth - Valid - read password hash")
+		}
 
 		return false
 	}
