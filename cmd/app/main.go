@@ -250,7 +250,7 @@ func handleSecretsConfig(cfg *config.Config) (security.Storager, error) {
 }
 
 func handleEncryptionKey(cfg *config.Config, remoteStorage security.Storager) {
-	// If encryption key is already provided via config/env, just use it
+	// If encryption key is already provided via config/env, use it and sync it to Vault
 	if cfg.EncryptionKey != "" {
 		log.Println("Encryption key loaded from environment")
 		syncKeyToRemote(cfg.EncryptionKey, remoteStorage)
@@ -379,14 +379,25 @@ func tryLocalStorage(cfg *config.Config, localStorage, remoteStorage security.St
 	return false
 }
 
-// syncKeyToRemote syncs an encryption key to the remote storage if available.
+// syncKeyToRemote writes key to remote storage. Nothing stored yet: write it. Same
+// key already stored: no write needed. A different key already stored: warn, since
+// existing data may be encrypted with it, then update it to the configured key.
 func syncKeyToRemote(key string, remoteStorage security.Storager) {
 	if remoteStorage == nil {
 		return
 	}
 
-	if err := remoteStorage.SetKeyValue("default-security-key", key); err != nil {
-		log.Printf("Warning: Failed to sync key to secret store: %v", err)
+	stored, err := remoteStorage.GetKeyValue("default-security-key")
+	if err == nil && stored == key {
+		return
+	}
+
+	if err == nil && stored != key {
+		log.Printf("Warning: encryption key in the secret store differs from the configured one; updating it.")
+	}
+
+	if setErr := remoteStorage.SetKeyValue("default-security-key", key); setErr != nil {
+		log.Printf("Warning: Failed to sync key to secret store: %v", setErr)
 	} else {
 		log.Println("Encryption key synced to secret store")
 	}
