@@ -3,15 +3,18 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/app"
+	"github.com/device-management-toolkit/console/internal/authsetup"
 	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/tray"
 )
@@ -57,10 +60,19 @@ func runWithTray(cfg *config.Config, l logger.Interface, setup *app.FirstRunSetu
 	// the process that serves setup (the relaunched child) can print a valid URL.
 	logSetupURL(cfg.SetupAPIBase, setupToken(setup))
 
+	var setupDone <-chan struct{}
+	if setup != nil {
+		setupDone = setup.Manager.Done()
+	}
+
 	trayManager := tray.New(tray.Config{
-		AppName:  "DMT Console",
-		URL:      primaryURL,
-		Headless: isHeadlessBuild,
+		AppName:      "DMT Console",
+		URL:          primaryURL,
+		Headless:     isHeadlessBuild,
+		SetupMessage: setupDialogMessage(cfg, setup),
+		SetupDone:    setupDone,
+		DoneURL:      urls[0],
+		DoneMessage:  setupCompleteDialogMessage(urls[0], isHeadlessBuild),
 		OnReady: func() {
 			go runAppFunc(cfg, l, setup)
 
@@ -197,4 +209,40 @@ func isVirtualInterfaceName(name string) bool {
 	}
 
 	return false
+}
+
+// setupDialogMessage returns the text for "Show setup token…", or nil when
+// first-run setup is not pending. The text is read when the item is clicked,
+// so an expired or completed setup is reported instead of a stale token.
+func setupDialogMessage(cfg *config.Config, setup *app.FirstRunSetup) func() string {
+	if setup == nil {
+		return nil
+	}
+
+	return func() string {
+		switch token := setup.Manager.SetupToken(); {
+		case token == "":
+			return "Administrator setup is already complete."
+		case setup.Manager.Expired():
+			return "The setup token has expired. Quit Console from the tray and start it again to get a new one."
+		default:
+			text := fmt.Sprintf("Setup page: %s%s#%s\n\nSetup token: %s\n\n"+
+				"The token can be used once and expires 10 minutes after Console started.",
+				cfg.SetupAPIBase, authsetup.SetupPagePath, token, token)
+			if runtime.GOOS == "windows" {
+				text += "\n\nPress Ctrl+C to copy this message."
+			}
+
+			return text
+		}
+	}
+}
+
+// setupCompleteDialogMessage is shown once first-run setup completes.
+func setupCompleteDialogMessage(url string, headless bool) string {
+	if headless {
+		return "Administrator setup is complete. The Console API is available at " + url + "."
+	}
+
+	return "Administrator setup is complete. Sign in at " + url + "."
 }

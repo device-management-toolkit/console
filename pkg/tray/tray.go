@@ -4,6 +4,7 @@ package tray
 
 import (
 	"context"
+	"log"
 	"os/exec"
 	"runtime"
 	"sync"
@@ -18,6 +19,16 @@ type Config struct {
 	Headless bool
 	OnQuit   func()
 	OnReady  func()
+
+	// SetupMessage, when set, adds "Show setup token…" while first-run setup
+	// is pending. It is called on each click, so the dialog always shows the
+	// current state; the text is never logged or written to a file.
+	SetupMessage func() string
+	// SetupDone is closed when first-run setup completes. The menu then drops
+	// the token item, Open switches to DoneURL, and DoneMessage is shown.
+	SetupDone   <-chan struct{}
+	DoneURL     string
+	DoneMessage string
 }
 
 // Manager handles the system tray lifecycle.
@@ -69,6 +80,7 @@ func (m *Manager) onReady() {
 func (m *Manager) onReadyFull() {
 	// Menu items
 	mOpen := systray.AddMenuItem("Open "+m.config.AppName, "Open the web interface")
+	mToken := m.addSetupTokenItem()
 
 	systray.AddSeparator()
 
@@ -83,24 +95,15 @@ func (m *Manager) onReadyFull() {
 		m.config.OnReady()
 	}
 
-	// Handle menu clicks. OnQuit runs from onExit after systray unwinds.
-	go func() {
-		for {
-			select {
-			case <-mOpen.ClickedCh:
-				_ = openBrowser(m.config.URL)
-			case <-mQuit.ClickedCh:
-				systray.Quit()
-
-				return
-			}
-		}
-	}()
+	go m.handleMenu(menu{open: mOpen, token: mToken, status: mStatus, statusPrefix: "Running on ", quit: mQuit})
 }
 
 func (m *Manager) onReadyHeadless() {
 	mMode := systray.AddMenuItem("Running in headless mode", "No web UI available")
 	mMode.Disable()
+
+	mToken := m.addSetupTokenItem()
+
 	systray.AddSeparator()
 
 	mStatus := systray.AddMenuItem("API on "+m.config.URL, "Server status")
@@ -114,12 +117,77 @@ func (m *Manager) onReadyHeadless() {
 		m.config.OnReady()
 	}
 
-	// Handle menu clicks. OnQuit runs from onExit after systray unwinds.
-	go func() {
-		<-mQuit.ClickedCh
+	go m.handleMenu(menu{token: mToken, status: mStatus, statusPrefix: "API on ", quit: mQuit})
+}
 
-		systray.Quit()
-	}()
+// addSetupTokenItem adds "Show setup token…" while first-run setup is
+// pending and this platform can show a dialog; otherwise it returns nil.
+func (m *Manager) addSetupTokenItem() *systray.MenuItem {
+	if m.config.SetupMessage == nil || !canShowDialog() {
+		return nil
+	}
+
+	return systray.AddMenuItem("Show setup token…", "Show the one-time setup token")
+}
+
+// menu holds the items handleMenu reacts to; open and token may be nil.
+type menu struct {
+	open, token, status, quit *systray.MenuItem
+	statusPrefix              string
+}
+
+// clicks returns the item's click channel, or nil (never ready) for a missing item.
+func clicks(item *systray.MenuItem) <-chan struct{} {
+	if item == nil {
+		return nil
+	}
+
+	return item.ClickedCh
+}
+
+// handleMenu serves menu clicks until Quit. OnQuit runs from onExit after
+// systray unwinds.
+func (m *Manager) handleMenu(items menu) {
+	url := m.config.URL
+	done := m.config.SetupDone
+	tokenClicked := clicks(items.token)
+
+	for {
+		select {
+		case <-clicks(items.open):
+			_ = openBrowser(url)
+		case <-tokenClicked:
+			go m.dialog(m.config.SetupMessage())
+		case <-done:
+			done = nil
+
+			if items.token != nil {
+				items.token.Hide()
+
+				tokenClicked = nil
+			}
+
+			if m.config.DoneURL != "" {
+				url = m.config.DoneURL
+				items.status.SetTitle(items.statusPrefix + url)
+			}
+
+			if m.config.DoneMessage != "" && canShowDialog() {
+				go m.dialog(m.config.DoneMessage)
+			}
+		case <-items.quit.ClickedCh:
+			systray.Quit()
+
+			return
+		}
+	}
+}
+
+// dialog shows text and logs only a failure, never the text.
+func (m *Manager) dialog(text string) {
+	if err := showDialog(m.config.AppName, text); err != nil {
+		log.Printf("tray - show dialog: %v", err)
+	}
 }
 
 // openBrowser opens the default browser to the given URL.
