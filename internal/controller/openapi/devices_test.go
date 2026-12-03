@@ -108,3 +108,13 @@ func TestGetDeviceByID_ExampleIncludesSerialNumber(t *testing.T) {
 	require.NotNil(t, device.DeviceInfo)
 	require.Equal(t, "PF4ABCDE", device.DeviceInfo.SerialNumber)
 }
+
+func TestResolveDeviceGUID_ExampleReturnsADevice(t *testing.T) {
+	t.Parallel()
+
+	f := newTestAdapter()
+
+	device, err := f.resolveDeviceGUID(nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, device.GUID)
+}

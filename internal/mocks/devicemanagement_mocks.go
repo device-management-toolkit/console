@@ -277,6 +277,21 @@ func (m *MockDeviceManagementRepository) EXPECT() *MockDeviceManagementRepositor
 	return m.recorder
 }
 
+// ChangeGUID mocks base method.
+func (m *MockDeviceManagementRepository) ChangeGUID(ctx context.Context, oldGUID, newGUID, tenantID string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ChangeGUID", ctx, oldGUID, newGUID, tenantID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ChangeGUID indicates an expected call of ChangeGUID.
+func (mr *MockDeviceManagementRepositoryMockRecorder) ChangeGUID(ctx, oldGUID, newGUID, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChangeGUID", reflect.TypeOf((*MockDeviceManagementRepository)(nil).ChangeGUID), ctx, oldGUID, newGUID, tenantID)
+}
+
 // Delete mocks base method.
 func (m *MockDeviceManagementRepository) Delete(ctx context.Context, guid, tenantID string) (bool, error) {
 	m.ctrl.T.Helper()
@@ -1224,6 +1239,21 @@ func (m *MockDeviceManagementFeature) RequestWirelessStateChange(c context.Conte
 func (mr *MockDeviceManagementFeatureMockRecorder) RequestWirelessStateChange(c, guid, tenantID, requestedState any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequestWirelessStateChange", reflect.TypeOf((*MockDeviceManagementFeature)(nil).RequestWirelessStateChange), c, guid, tenantID, requestedState)
+}
+
+// ResolveGUID mocks base method.
+func (m *MockDeviceManagementFeature) ResolveGUID(ctx context.Context, guid, tenantID string) (*dto.Device, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ResolveGUID", ctx, guid, tenantID)
+	ret0, _ := ret[0].(*dto.Device)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ResolveGUID indicates an expected call of ResolveGUID.
+func (mr *MockDeviceManagementFeatureMockRecorder) ResolveGUID(ctx, guid, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResolveGUID", reflect.TypeOf((*MockDeviceManagementFeature)(nil).ResolveGUID), ctx, guid, tenantID)
 }
 
 // SendConsentCode mocks base method.

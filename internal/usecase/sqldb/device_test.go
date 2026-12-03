@@ -1922,3 +1922,59 @@ func TestDeviceRepo_SoftDelete(t *testing.T) {
 	require.Equal(t, "id-doomed", restored.ID, "restore keeps the original id")
 	require.Equal(t, "2026-02-02T00:00:00Z", restored.CreatedDate, "restore keeps the original createddate")
 }
+
+func TestDeviceRepo_ChangeGUID(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+	defer dbConn.Close()
+
+	sqlConfig := &db.SQL{
+		Builder:    squirrel.StatementBuilder.PlaceholderFormat(squirrel.Question),
+		Pool:       dbConn,
+		IsEmbedded: true,
+	}
+
+	repo := sqldb.NewDeviceRepo(sqlConfig, mocks.NewMockLogger(nil))
+	ctx := context.Background()
+	certHash := "certhash"
+
+	placeholder := &entity.Device{GUID: "guid-placeholder", TenantID: "tenant1", CertHash: &certHash, Hostname: "pending-host", ID: "record-id"}
+	other := &entity.Device{GUID: "guid-taken", TenantID: "tenant1", CertHash: &certHash, Hostname: "other-host", ID: "other-id"}
+
+	for _, d := range []*entity.Device{placeholder, other} {
+		_, err := repo.Insert(ctx, d)
+		require.NoError(t, err)
+	}
+
+	changed, err := repo.ChangeGUID(ctx, "guid-placeholder", "guid-real", "tenant1")
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	moved, err := repo.GetByID(ctx, "guid-real", "tenant1")
+	require.NoError(t, err)
+	require.NotNil(t, moved)
+	require.Equal(t, "pending-host", moved.Hostname)
+	require.Equal(t, "record-id", moved.ID, "the record keeps its id")
+
+	// The old guid is gone, a missing guid and another tenant match nothing.
+	for _, missing := range [][2]string{{"guid-placeholder", "tenant1"}, {"guid-missing", "tenant1"}, {"guid-real", "tenant2"}} {
+		changed, err = repo.ChangeGUID(ctx, missing[0], "guid-unused", missing[1])
+		require.NoError(t, err)
+		require.False(t, changed)
+	}
+
+	// A guid another record already uses is a uniqueness conflict.
+	_, err = repo.ChangeGUID(ctx, "guid-real", "guid-taken", "tenant1")
+	require.ErrorIs(t, err, sqldb.ErrDeviceNotUnique)
+
+	// A soft-deleted record is not moved, so it can still be restored under
+	// its own guid.
+	deleted, err := repo.SoftDelete(ctx, "guid-real", "tenant1")
+	require.NoError(t, err)
+	require.True(t, deleted)
+
+	changed, err = repo.ChangeGUID(ctx, "guid-real", "guid-unused", "tenant1")
+	require.NoError(t, err)
+	require.False(t, changed, "ChangeGUID must not match a soft-deleted row")
+}
