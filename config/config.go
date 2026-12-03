@@ -80,6 +80,9 @@ type (
 		EncryptionKey        string `yaml:"encryption_key" env:"APP_ENCRYPTION_KEY"`
 		AllowInsecureCiphers bool   `yaml:"allow_insecure_ciphers" env:"APP_ALLOW_INSECURE_CIPHERS"`
 		DisableCIRA          bool   `yaml:"disable_cira" env:"APP_DISABLE_CIRA"`
+		// SoftDeleteDevices keeps a deleted device's row, flagged, so adding the
+		// same GUID again restores it. Off by default: delete removes the row.
+		SoftDeleteDevices bool `yaml:"soft_delete_devices" env:"APP_SOFT_DELETE_DEVICES"`
 	}
 
 	// HTTP -.
@@ -220,6 +223,7 @@ func defaultConfig() *Config {
 			EncryptionKey:        "",
 			AllowInsecureCiphers: false,
 			DisableCIRA:          true,
+			SoftDeleteDevices:    false,
 		},
 		HTTP: HTTP{
 			Host: "",

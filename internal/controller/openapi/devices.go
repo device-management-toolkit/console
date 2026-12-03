@@ -182,7 +182,10 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 		f.server, "/api/v1/devices/{guid}", f.deleteDevice,
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("Delete Device"),
-		fuego.OptionDescription("Delete a device by ID"),
+		fuego.OptionDescription("Delete a device by GUID. By default the record is removed. When Console runs with "+
+			"soft delete enabled (app.soft_delete_devices / APP_SOFT_DELETE_DEVICES), the record is kept, flagged and "+
+			"hidden from every read; adding a device with the same GUID later restores it with the new details, "+
+			"keeping its original id and createdDate."),
 		fuego.OptionPath("guid", "Device GUID"),
 		fuego.OptionDefaultStatusCode(http.StatusNoContent),
 		protectedRouteOptions(),

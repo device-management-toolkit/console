@@ -17,13 +17,20 @@ const (
 	fieldWiredInterface       = "wiredinterface"
 	fieldCurrentMode          = "currentmode"
 	fieldDiscovered           = "discovered"
+	fieldIsDeleted            = "isdeleted"
+	fieldDeletedDate          = "deleteddate"
+	fieldCreatedDate          = "createddate"
 )
 
 const (
-	opSet    = "$set"
-	opRegex  = "$regex"
-	opExists = "$exists"
-	opIn     = "$in"
-	opNor    = "$nor"
-	opOr     = "$or"
+	opSet     = "$set"
+	opLiteral = "$literal"
+	opEq      = "$eq"
+	opIfNull  = "$ifNull"
+	opRegex   = "$regex"
+	opExists  = "$exists"
+	opIn      = "$in"
+	opNor     = "$nor"
+	opOr      = "$or"
+	opNe      = "$ne"
 )

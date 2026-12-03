@@ -92,7 +92,7 @@ func NewUseCases(repos *Repos, log logger.Interface, certStore security.Storager
 
 	return &Usecases{
 		Domains:            domains1,
-		Devices:            devices.New(repos.Devices, wsman1, devices.NewRedirector(safeRequirements), log, safeRequirements),
+		Devices:            devices.New(repos.Devices, wsman1, devices.NewRedirector(safeRequirements), log, safeRequirements, devices.WithSoftDelete(config.ConsoleConfig.SoftDeleteDevices)),
 		AMTExplorer:        amtexplorer.New(repos.Devices, wsman2, log, safeRequirements),
 		Profiles:           profiles.New(repos.Profiles, repos.WirelessConfigs, pwc, ieee, log, domains1, repos.CIRAConfigs, safeRequirements, config.ConsoleConfig.DisableCIRA),
 		IEEE8021xProfiles:  ieee,
