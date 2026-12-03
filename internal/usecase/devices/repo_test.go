@@ -1820,10 +1820,59 @@ func TestInsert_RestoresSoftDeleted(t *testing.T) {
 
 		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
 		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, nil)
+		repo.EXPECT().
+			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+			Return(&entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"}, nil)
 
 		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
 
+		var exists devices.ExistsError
+
+		require.ErrorAs(t, err, &exists)
+		require.Equal(t, "device-guid-123", exists.GUID)
+		require.False(t, exists.Discovered)
+		require.Equal(t, "This device is already added.", exists.FriendlyMessage())
+
+		var dbErr repoerrors.DatabaseError
+
+		require.ErrorAs(t, err, &dbErr, "the conflict still maps to 409")
+	})
+
+	t.Run("live duplicate in Discovered is named as such", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, nil)
+		repo.EXPECT().
+			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+			Return(&entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", DeviceInfo: `{"discovered":true}`}, nil)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+
+		var exists devices.ExistsError
+
+		require.ErrorAs(t, err, &exists)
+		require.True(t, exists.Discovered)
+		require.Equal(t, "This device is already in Discovered.", exists.FriendlyMessage())
+	})
+
+	t.Run("live duplicate that cannot be read keeps the plain conflict", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, nil)
+		repo.EXPECT().GetByID(context.Background(), "device-guid-123", "tenant-id-456").Return(nil, nil)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+
+		var exists devices.ExistsError
+
 		require.Error(t, err)
+		require.NotErrorAs(t, err, &exists)
 	})
 
 	t.Run("a failed restore is reported", func(t *testing.T) {
