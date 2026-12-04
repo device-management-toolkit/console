@@ -5,10 +5,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -57,16 +59,61 @@ func domainsTest(t *testing.T) (*domains.UseCase, *mocks.MockDomainsRepository) 
 
 // mockObjectStore satisfies the domains.ObjectStorager interface for tests.
 type mockObjectStore struct {
-	setObjectErr error
+	setObjectErr  error
+	getObjectErr  error
+	object        map[string]string
+	objects       map[string]map[string]string
+	getObjectKeys []string
+	setObjectKeys []string
+	deletedKeys   []string
 }
 
 func (m *mockObjectStore) GetKeyValue(_ string) (string, error) { return "", nil }
 func (m *mockObjectStore) SetKeyValue(_, _ string) error        { return nil }
-func (m *mockObjectStore) DeleteKeyValue(_ string) error        { return nil }
-func (m *mockObjectStore) GetObject(_ string) (map[string]string, error) {
-	return map[string]string{}, nil
+func (m *mockObjectStore) DeleteKeyValue(key string) error {
+	m.deletedKeys = append(m.deletedKeys, key)
+	delete(m.objects, key)
+
+	return nil
 }
-func (m *mockObjectStore) SetObject(_ string, _ map[string]string) error { return m.setObjectErr }
+
+func (m *mockObjectStore) GetObject(key string) (map[string]string, error) {
+	m.getObjectKeys = append(m.getObjectKeys, key)
+	if m.getObjectErr != nil {
+		return nil, m.getObjectErr
+	}
+
+	if data, ok := m.objects[key]; ok {
+		return cloneObject(data), nil
+	}
+
+	return cloneObject(m.object), nil
+}
+
+func (m *mockObjectStore) SetObject(key string, data map[string]string) error {
+	m.setObjectKeys = append(m.setObjectKeys, key)
+	if m.setObjectErr != nil {
+		return m.setObjectErr
+	}
+
+	if m.objects == nil {
+		m.objects = make(map[string]map[string]string)
+	}
+
+	m.objects[key] = cloneObject(data)
+	m.object = cloneObject(data)
+
+	return nil
+}
+
+func cloneObject(data map[string]string) map[string]string {
+	cloned := make(map[string]string, len(data))
+	for key, value := range data {
+		cloned[key] = value
+	}
+
+	return cloned
+}
 
 // mockBasicStore satisfies security.Storager only (not ObjectStorager).
 type mockBasicStore struct{}
@@ -422,6 +469,32 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+func TestDeleteWithVaultUsesStoredProfileName(t *testing.T) {
+	t.Parallel()
+
+	const (
+		tenantID          = "tenant-id-456"
+		storedProfileName = "Example-Domain"
+		requestedName     = "example-domain"
+		pfx               = "stored-pfx"
+	)
+
+	store := &mockObjectStore{}
+	useCase, repo := domainsTestWithStore(t, store)
+	repo.EXPECT().GetByName(context.Background(), requestedName, tenantID).Return(&entity.Domain{
+		ProfileName:      storedProfileName,
+		TenantID:         tenantID,
+		ProvisioningCert: pfx,
+	}, nil)
+	repo.EXPECT().Delete(context.Background(), requestedName, tenantID).Return(true, nil)
+
+	require.NoError(t, useCase.Delete(context.Background(), requestedName, tenantID))
+
+	baseKey := fmt.Sprintf("certs/domains/%s/%s", tenantID, storedProfileName)
+	versionedKey := fmt.Sprintf("%s/%x", baseKey, sha256.Sum256([]byte(pfx)))
+	assert.Equal(t, []string{baseKey, versionedKey}, store.deletedKeys)
+}
+
 func TestUpdate(t *testing.T) {
 	t.Parallel()
 
@@ -541,10 +614,18 @@ func TestUpdateCertStore(t *testing.T) {
 		Version:                  "1.0.0",
 	}
 
-	// newVaultBackedOldDomain returns a fresh existing DB record where the cert lives
-	// in Vault. A new instance is returned per call because GetByNameWithCert mutates
-	// the returned entity and the subtests run in parallel.
-	newVaultBackedOldDomain := func() *entity.Domain {
+	// newPFXInDBDomain returns a DB record using the current storage format.
+	newPFXInDBDomain := func() *entity.Domain {
+		return &entity.Domain{
+			ProfileName:      "example-domain",
+			TenantID:         "tenant-id-456",
+			ProvisioningCert: "db-pfx",
+			Version:          "1.0.0",
+		}
+	}
+
+	// newLegacyVaultDomain returns an old-format DB record whose cert is in Vault.
+	newLegacyVaultDomain := func() *entity.Domain {
 		return &entity.Domain{
 			ProfileName: "example-domain",
 			TenantID:    "tenant-id-456",
@@ -565,9 +646,16 @@ func TestUpdateCertStore(t *testing.T) {
 		}
 	}
 
-	// Entity expected by repo.Update when no cert update and the domain is Vault-backed
-	// (cert fields must be cleared so they are not written to the DB).
-	vaultBackedUpdateEntity := &entity.Domain{
+	// Metadata updates keep the pfx in the DB and leave the Vault password out.
+	pfxInDBUpdateEntity := &entity.Domain{
+		ProfileName:      "example-domain",
+		TenantID:         "tenant-id-456",
+		ProvisioningCert: "db-pfx",
+		Version:          "1.0.0",
+	}
+
+	// Legacy Vault-only records keep both certificate fields out of the DB.
+	legacyVaultUpdateEntity := &entity.Domain{
 		ProfileName: "example-domain",
 		TenantID:    "tenant-id-456",
 		Version:     "1.0.0",
@@ -584,13 +672,24 @@ func TestUpdateCertStore(t *testing.T) {
 	}
 
 	// Entity expected by repo.Update after a cert-update with Vault storage:
-	// cert is stripped from the DB record after being written to Vault.
+	// the pfx stays in the DB as-is (it's already protected by its own password),
+	// and only the password is cleared, since that moved to Vault.
 	certUpdateEntity := &entity.Domain{
-		ProfileName:    "example-domain",
-		DomainSuffix:   "vprodemo.com",
-		TenantID:       "tenant-id-456",
-		ExpirationDate: "2033-08-01T07:12:09Z",
-		Version:        "1.0.0",
+		ProfileName:      "example-domain",
+		DomainSuffix:     "vprodemo.com",
+		TenantID:         "tenant-id-456",
+		ProvisioningCert: certDTO.ProvisioningCert,
+		ExpirationDate:   "2033-08-01T07:12:09Z",
+		Version:          "1.0.0",
+	}
+	certUpdateEntityWithoutVault := &entity.Domain{
+		ProfileName:              "example-domain",
+		DomainSuffix:             "vprodemo.com",
+		TenantID:                 "tenant-id-456",
+		ProvisioningCert:         certDTO.ProvisioningCert,
+		ProvisioningCertPassword: "encrypted",
+		ExpirationDate:           "2033-08-01T07:12:09Z",
+		Version:                  "1.0.0",
 	}
 
 	// Shared DTO returned by the final GetByName call for non-cert scenarios.
@@ -618,32 +717,56 @@ func TestUpdateCertStore(t *testing.T) {
 		err       error
 	}{
 		{
-			// Vault-backed domain has an empty ProvisioningCert in the DB.
-			// The else-if branch must clear cert fields so they are not written back.
-			name:      "vault-backed domain: cert fields cleared in DB on no-cert update",
-			certStore: &mockObjectStore{},
+			name:      "pfx in DB and password in Vault: metadata update keeps pfx and clears DB password",
+			certStore: &mockObjectStore{object: map[string]string{"password": "vault-password"}},
 			input:     noCertDTO,
 			mock: func(repo *mocks.MockDomainsRepository) {
 				repo.EXPECT().
 					GetByName(context.Background(), "example-domain", "tenant-id-456").
-					Return(newVaultBackedOldDomain(), nil)
+					Return(newPFXInDBDomain(), nil)
 				repo.EXPECT().
-					Update(context.Background(), vaultBackedUpdateEntity).
+					GetByName(context.Background(), "example-domain", "tenant-id-456").
+					Return(newPFXInDBDomain(), nil)
+				repo.EXPECT().
+					Update(context.Background(), pfxInDBUpdateEntity).
 					Return(true, nil)
 				repo.EXPECT().
 					GetByName(context.Background(), "example-domain", "tenant-id-456").
-					Return(newVaultBackedOldDomain(), nil)
+					Return(newPFXInDBDomain(), nil)
+			},
+			res: returnDTO,
+			err: nil,
+		},
+		{
+			name:      "legacy Vault-only domain: metadata update keeps cert fields out of DB",
+			certStore: &mockObjectStore{object: map[string]string{"cert": "vault-pfx", "password": "vault-password"}},
+			input:     noCertDTO,
+			mock: func(repo *mocks.MockDomainsRepository) {
+				repo.EXPECT().
+					GetByName(context.Background(), "example-domain", "tenant-id-456").
+					Return(newLegacyVaultDomain(), nil)
+				repo.EXPECT().
+					GetByName(context.Background(), "example-domain", "tenant-id-456").
+					Return(newLegacyVaultDomain(), nil)
+				repo.EXPECT().
+					Update(context.Background(), legacyVaultUpdateEntity).
+					Return(true, nil)
+				repo.EXPECT().
+					GetByName(context.Background(), "example-domain", "tenant-id-456").
+					Return(newLegacyVaultDomain(), nil)
 			},
 			res: returnDTO,
 			err: nil,
 		},
 		{
 			// Legacy domain stores its cert directly in the DB (ProvisioningCert != "").
-			// The else-if branch must NOT clear cert fields so the DB record is preserved.
 			name:      "legacy domain: cert fields preserved in DB on no-cert update",
-			certStore: &mockObjectStore{},
+			certStore: nil,
 			input:     noCertDTO,
 			mock: func(repo *mocks.MockDomainsRepository) {
+				repo.EXPECT().
+					GetByName(context.Background(), "example-domain", "tenant-id-456").
+					Return(newLegacyOldDomain(), nil)
 				repo.EXPECT().
 					GetByName(context.Background(), "example-domain", "tenant-id-456").
 					Return(newLegacyOldDomain(), nil)
@@ -658,8 +781,7 @@ func TestUpdateCertStore(t *testing.T) {
 			err: nil,
 		},
 		{
-			// A certStore that does not implement ObjectStorager must never clear cert fields,
-			// regardless of what the DB record contains.
+			// A store without object support leaves certificate fields in the DB.
 			name:      "non-ObjectStorager store: cert fields always preserved",
 			certStore: &mockBasicStore{},
 			input:     noCertDTO,
@@ -678,15 +800,14 @@ func TestUpdateCertStore(t *testing.T) {
 			err: nil,
 		},
 		{
-			// When a new certificate is provided and the store is an ObjectStorager,
-			// the cert must be written to Vault and the DB entity must have empty cert fields.
-			name:      "cert update: certificate written to vault and cleared from DB record",
-			certStore: &mockObjectStore{},
+			// When a new certificate is provided, only its password is written to Vault.
+			name:      "cert update: pfx stays in DB and password is written to Vault",
+			certStore: &mockObjectStore{object: map[string]string{"password": "old-vault-password"}},
 			input:     certDTO,
 			mock: func(repo *mocks.MockDomainsRepository) {
 				repo.EXPECT().
 					GetByName(context.Background(), "example-domain", "tenant-id-456").
-					Return(newVaultBackedOldDomain(), nil)
+					Return(newPFXInDBDomain(), nil)
 				repo.EXPECT().
 					Update(context.Background(), certUpdateEntity).
 					Return(true, nil)
@@ -698,14 +819,34 @@ func TestUpdateCertStore(t *testing.T) {
 			err: nil,
 		},
 		{
-			// A Vault write failure must surface as ErrCertStore, not a generic error.
-			name:      "cert update: vault write error returns ErrCertStore",
-			certStore: &mockObjectStore{setObjectErr: errors.New("vault unavailable")},
-			input:     certDTO,
+			name:  "cert update without Vault keeps encrypted password in DB",
+			input: certDTO,
 			mock: func(repo *mocks.MockDomainsRepository) {
 				repo.EXPECT().
 					GetByName(context.Background(), "example-domain", "tenant-id-456").
-					Return(newVaultBackedOldDomain(), nil)
+					Return(newLegacyOldDomain(), nil)
+				repo.EXPECT().
+					Update(context.Background(), certUpdateEntityWithoutVault).
+					Return(true, nil)
+				repo.EXPECT().
+					GetByName(context.Background(), "example-domain", "tenant-id-456").
+					Return(certUpdateEntityWithoutVault, nil)
+			},
+			res: certReturnDTO,
+			err: nil,
+		},
+		{
+			// A Vault write failure must surface as ErrCertStore, not a generic error.
+			name: "cert update: vault write error returns ErrCertStore",
+			certStore: &mockObjectStore{
+				setObjectErr: errors.New("vault unavailable"),
+				object:       map[string]string{"password": "old-vault-password"},
+			},
+			input: certDTO,
+			mock: func(repo *mocks.MockDomainsRepository) {
+				repo.EXPECT().
+					GetByName(context.Background(), "example-domain", "tenant-id-456").
+					Return(newPFXInDBDomain(), nil)
 			},
 			res: (*dto.Domain)(nil),
 			err: domains.ErrCertStore,
@@ -726,6 +867,215 @@ func TestUpdateCertStore(t *testing.T) {
 			require.IsType(t, tc.err, err)
 		})
 	}
+}
+
+func TestGetByNameWithCertWithoutVaultReturnsDatabaseFields(t *testing.T) {
+	t.Parallel()
+
+	stored := &entity.Domain{
+		ProfileName:              "example-domain",
+		TenantID:                 "tenant-id-456",
+		ProvisioningCert:         "db-pfx",
+		ProvisioningCertPassword: "app-key-encrypted-password",
+	}
+	useCase, repo := domainsTest(t)
+	repo.EXPECT().
+		GetByName(context.Background(), stored.ProfileName, stored.TenantID).
+		Return(stored, nil)
+
+	got, err := useCase.GetByNameWithCert(context.Background(), stored.ProfileName, stored.TenantID)
+	require.NoError(t, err)
+	assert.Equal(t, "db-pfx", got.ProvisioningCert)
+	assert.Equal(t, "app-key-encrypted-password", got.ProvisioningCertPassword)
+}
+
+func TestGetByNameWithCertWithVaultReadsPasswordAndKeepsDatabasePFX(t *testing.T) {
+	t.Parallel()
+
+	stored := &entity.Domain{
+		ProfileName:      "Example-Domain",
+		TenantID:         "tenant-id-456",
+		ProvisioningCert: "db-pfx",
+	}
+	store := &mockObjectStore{object: map[string]string{"password": "vault-plaintext-password"}}
+	useCase, repo := domainsTestWithStore(t, store)
+	repo.EXPECT().
+		GetByName(context.Background(), "example-domain", stored.TenantID).
+		Return(stored, nil)
+
+	got, err := useCase.GetByNameWithCert(context.Background(), "example-domain", stored.TenantID)
+	require.NoError(t, err)
+	assert.Equal(t, "db-pfx", got.ProvisioningCert)
+	assert.Equal(t, "vault-plaintext-password", got.ProvisioningCertPassword)
+	assert.Equal(t, fmt.Sprintf("certs/domains/%s/%s/%x", stored.TenantID, stored.ProfileName, sha256.Sum256([]byte(stored.ProvisioningCert))), store.getObjectKeys[0])
+}
+
+func TestMetadataUpdateWithVaultUsesStoredProfileName(t *testing.T) {
+	t.Parallel()
+
+	const (
+		tenantID             = "tenant-id-456"
+		storedProfileName    = "Example-Domain"
+		requestedProfileName = "example-domain"
+		pfx                  = "db-pfx"
+	)
+
+	stored := &entity.Domain{
+		ProfileName:      storedProfileName,
+		DomainSuffix:     "vprodemo.com",
+		TenantID:         tenantID,
+		ProvisioningCert: pfx,
+		ExpirationDate:   "2033-08-01T07:12:09Z",
+		Version:          "1.0.0",
+	}
+	updateEntity := &entity.Domain{
+		ProfileName:      storedProfileName,
+		DomainSuffix:     stored.DomainSuffix,
+		TenantID:         tenantID,
+		ProvisioningCert: pfx,
+		ExpirationDate:   stored.ExpirationDate,
+		Version:          stored.Version,
+	}
+	input := &dto.Domain{
+		ProfileName:  requestedProfileName,
+		DomainSuffix: stored.DomainSuffix,
+		TenantID:     tenantID,
+		Version:      stored.Version,
+	}
+	vaultKey := fmt.Sprintf("certs/domains/%s/%s/%x", tenantID, storedProfileName, sha256.Sum256([]byte(pfx)))
+	store := &mockObjectStore{
+		objects: map[string]map[string]string{
+			vaultKey: {"password": "vault-password"},
+		},
+	}
+	newStored := func() *entity.Domain {
+		storedCopy := *stored
+
+		return &storedCopy
+	}
+	useCase, repo := domainsTestWithStore(t, store)
+	repo.EXPECT().GetByName(context.Background(), requestedProfileName, tenantID).Return(newStored(), nil)
+	repo.EXPECT().GetByName(context.Background(), requestedProfileName, tenantID).Return(newStored(), nil)
+	repo.EXPECT().Update(context.Background(), updateEntity).Return(true, nil)
+	repo.EXPECT().GetByName(context.Background(), requestedProfileName, tenantID).Return(updateEntity, nil)
+
+	result, err := useCase.Update(context.Background(), input)
+	require.NoError(t, err)
+	assert.Equal(t, storedProfileName, result.ProfileName)
+	assert.Equal(t, []string{vaultKey, vaultKey}, store.getObjectKeys)
+}
+
+func TestGetByNameWithCertWithVaultKeepsDatabaseEncryptedPassword(t *testing.T) {
+	t.Parallel()
+
+	stored := &entity.Domain{
+		ProfileName:              "example-domain",
+		TenantID:                 "tenant-id-456",
+		ProvisioningCert:         "db-pfx",
+		ProvisioningCertPassword: "app-key-encrypted-password",
+	}
+	store := &mockObjectStore{getObjectErr: errors.New("vault unavailable")}
+	useCase, repo := domainsTestWithStore(t, store)
+	repo.EXPECT().
+		GetByName(context.Background(), stored.ProfileName, stored.TenantID).
+		Return(stored, nil)
+
+	got, err := useCase.GetByNameWithCert(context.Background(), stored.ProfileName, stored.TenantID)
+	require.NoError(t, err)
+	assert.Equal(t, "db-pfx", got.ProvisioningCert)
+	assert.Equal(t, "app-key-encrypted-password", got.ProvisioningCertPassword)
+	assert.Empty(t, store.getObjectKeys)
+}
+
+func TestUpdateWithVaultDatabaseFailureKeepsOldCertificatePair(t *testing.T) {
+	t.Parallel()
+
+	const (
+		tenantID             = "tenant-id-456"
+		storedProfileName    = "Example-Domain"
+		requestedProfileName = "example-domain"
+	)
+
+	oldPFX := "old-db-pfx"
+	newPFX := generateTestPFX()
+	oldKey := fmt.Sprintf("certs/domains/%s/%s/%x", tenantID, storedProfileName, sha256.Sum256([]byte(oldPFX)))
+	stored := &entity.Domain{
+		ProfileName:      storedProfileName,
+		DomainSuffix:     "vprodemo.com",
+		TenantID:         tenantID,
+		ProvisioningCert: oldPFX,
+		Version:          "1.0.0",
+	}
+	input := &dto.Domain{
+		ProfileName:              requestedProfileName,
+		DomainSuffix:             "vprodemo.com",
+		TenantID:                 tenantID,
+		ProvisioningCert:         newPFX,
+		ProvisioningCertPassword: "P@ssw0rd",
+		Version:                  "1.0.0",
+	}
+	store := &mockObjectStore{
+		objects: map[string]map[string]string{
+			oldKey: {"password": "old-password"},
+		},
+	}
+	useCase, repo := domainsTestWithStore(t, store)
+	repo.EXPECT().GetByName(context.Background(), requestedProfileName, tenantID).Return(stored, nil)
+	repo.EXPECT().Update(context.Background(), gomock.Any()).DoAndReturn(func(_ context.Context, updated *entity.Domain) (bool, error) {
+		assert.Equal(t, storedProfileName, updated.ProfileName)
+
+		return false, errors.New("database unavailable")
+	})
+	repo.EXPECT().GetByName(context.Background(), requestedProfileName, tenantID).Return(stored, nil)
+
+	_, err := useCase.Update(context.Background(), input)
+	require.Error(t, err)
+
+	active, err := useCase.GetByNameWithCert(context.Background(), requestedProfileName, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, oldPFX, active.ProvisioningCert)
+	assert.Equal(t, "old-password", active.ProvisioningCertPassword)
+	require.Len(t, store.setObjectKeys, 1)
+	assert.NotEqual(t, oldKey, store.setObjectKeys[0])
+	assert.Contains(t, store.setObjectKeys[0], "/"+storedProfileName+"/")
+}
+
+func TestGetByNameWithCertWithVaultReadFailureReturnsError(t *testing.T) {
+	t.Parallel()
+
+	stored := &entity.Domain{
+		ProfileName:      "example-domain",
+		TenantID:         "tenant-id-456",
+		ProvisioningCert: "db-pfx",
+	}
+	store := &mockObjectStore{getObjectErr: errors.New("vault unavailable")}
+	useCase, repo := domainsTestWithStore(t, store)
+	repo.EXPECT().
+		GetByName(context.Background(), stored.ProfileName, stored.TenantID).
+		Return(stored, nil)
+
+	got, err := useCase.GetByNameWithCert(context.Background(), stored.ProfileName, stored.TenantID)
+	assert.Nil(t, got)
+	require.IsType(t, domains.ErrCertStore, err)
+}
+
+func TestGetByNameWithCertWithVaultMissingPasswordReturnsError(t *testing.T) {
+	t.Parallel()
+
+	stored := &entity.Domain{
+		ProfileName:      "example-domain",
+		TenantID:         "tenant-id-456",
+		ProvisioningCert: "db-pfx",
+	}
+	store := &mockObjectStore{object: map[string]string{}}
+	useCase, repo := domainsTestWithStore(t, store)
+	repo.EXPECT().
+		GetByName(context.Background(), stored.ProfileName, stored.TenantID).
+		Return(stored, nil)
+
+	got, err := useCase.GetByNameWithCert(context.Background(), stored.ProfileName, stored.TenantID)
+	assert.Nil(t, got)
+	require.IsType(t, domains.ErrCertStore, err)
 }
 
 func TestInsert(t *testing.T) {
@@ -805,6 +1155,43 @@ func TestInsert(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInsertWithVaultStoresPFXInDatabaseAndPasswordInVault(t *testing.T) {
+	t.Parallel()
+
+	const password = "P@ssw0rd"
+
+	pfx := generateTestPFX()
+	input := &dto.Domain{
+		ProfileName:                   "new-domain",
+		DomainSuffix:                  "vprodemo.com",
+		ProvisioningCert:              pfx,
+		ProvisioningCertStorageFormat: "PEM",
+		ProvisioningCertPassword:      password,
+		TenantID:                      "tenant-id-789",
+		Version:                       "1.0.0",
+	}
+	stored := &entity.Domain{
+		ProfileName:                   "new-domain",
+		DomainSuffix:                  "vprodemo.com",
+		ProvisioningCert:              pfx,
+		ProvisioningCertStorageFormat: "PEM",
+		TenantID:                      "tenant-id-789",
+		ExpirationDate:                "2033-08-01T07:12:09Z",
+		Version:                       "1.0.0",
+	}
+	store := &mockObjectStore{}
+	useCase, repo := domainsTestWithStore(t, store)
+	repo.EXPECT().Insert(context.Background(), stored).Return("domain-id", nil)
+	repo.EXPECT().GetByName(context.Background(), stored.ProfileName, stored.TenantID).Return(stored, nil)
+
+	result, err := useCase.Insert(context.Background(), input)
+	require.NoError(t, err)
+	assert.Equal(t, password, store.object["password"])
+	assert.NotContains(t, store.object, "cert")
+	assert.Equal(t, stored.ProvisioningCert, input.ProvisioningCert)
+	assert.Equal(t, time.Date(2033, time.August, 1, 7, 12, 9, 0, time.UTC), result.ExpirationDate)
 }
 
 func generateTestPFX() string {
