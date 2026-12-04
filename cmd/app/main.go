@@ -294,8 +294,9 @@ func tryLocalStorage(cfg *config.Config, localStorage, remoteStorage security.St
 }
 
 // syncKeyToRemote writes key to remote storage. Nothing stored yet: write it. Same
-// key already stored: no write needed. A different key already stored: warn, since
-// existing data may be encrypted with it, then update it to the configured key.
+// key already stored: no write needed. A different key already stored: warn and
+// leave it as is - every password in the database is encrypted with that key, and
+// overwriting it would make all of them permanently undecryptable.
 func syncKeyToRemote(key string, remoteStorage security.Storager) {
 	if remoteStorage == nil {
 		return
@@ -307,7 +308,9 @@ func syncKeyToRemote(key string, remoteStorage security.Storager) {
 	}
 
 	if err == nil && stored != key {
-		log.Printf("Warning: encryption key in the secret store differs from the configured one; updating it.")
+		log.Printf("Warning: encryption key in the secret store differs from the configured one.")
+
+		return
 	}
 
 	if setErr := remoteStorage.SetKeyValue("default-security-key", key); setErr != nil {

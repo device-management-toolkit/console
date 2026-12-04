@@ -300,8 +300,9 @@ func TestHandleEncryptionKey_EnvKeyMatchesStored(t *testing.T) { //nolint:parall
 	assert.NotContains(t, out.String(), "Failed to sync")
 }
 
-// TestHandleEncryptionKey_EnvKeyDiffersFromStored covers the mismatch case: a
-// different stored key is replaced with the configured one, with a warning first.
+// TestHandleEncryptionKey_EnvKeyDiffersFromStored covers the mismatch case: the
+// stored key is left alone and a warning is logged, since existing data is
+// encrypted with the stored key, not the configured one.
 func TestHandleEncryptionKey_EnvKeyDiffersFromStored(t *testing.T) { //nolint:paralleltest // rebinds the shared log output
 	var out bytes.Buffer
 
@@ -314,7 +315,7 @@ func TestHandleEncryptionKey_EnvKeyDiffersFromStored(t *testing.T) { //nolint:pa
 
 	handleEncryptionKey(cfg, store)
 
-	assert.Equal(t, cfg.EncryptionKey, store.values["default-security-key"], "stored key must be updated")
+	assert.Equal(t, "stored-key", store.values["default-security-key"], "stored key must not be overwritten")
 	assert.Contains(t, out.String(), "differs from the configured one")
 }
 
