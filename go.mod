@@ -32,7 +32,7 @@ require (
 	golang.org/x/mod v0.43.0
 	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v2 v2.4.0
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 	software.sslmate.com/src/go-pkcs12 v0.7.4
 )
 
