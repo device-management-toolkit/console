@@ -14,6 +14,7 @@ import (
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi/middleware"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
 	"github.com/device-management-toolkit/console/pkg/consoleerrors"
 	"github.com/device-management-toolkit/console/pkg/logger"
@@ -25,12 +26,14 @@ const authDisabledRedirectionToken = "direct"
 type deviceRoutes struct {
 	t devices.Feature
 	l logger.Interface
+	// a is nil unless the standalone keyring backend is active.
+	a adminauth.Feature
 }
 
 var ErrValidationDevices = dto.NotValidError{Console: consoleerrors.CreateConsoleError("ProfileAPI")}
 
-func NewDeviceRoutes(handler *gin.RouterGroup, t devices.Feature, l logger.Interface) {
-	r := &deviceRoutes{t, l}
+func NewDeviceRoutes(handler *gin.RouterGroup, t devices.Feature, l logger.Interface, a adminauth.Feature) {
+	r := &deviceRoutes{t, l, a}
 
 	handler.GET("authorize/redirection/:id", r.LoginRedirection)
 
@@ -105,6 +108,19 @@ func (dr *deviceRoutes) LoginRedirection(c *gin.Context) {
 		"exp":      expirationTime.Unix(),
 		"iss":      config.ConsoleConfig.Issuer,
 		"deviceId": strings.ToLower(deviceID),
+	}
+
+	// Keyring mode: bind the token to the stored password hash so a password
+	// change also revokes redirection tokens issued before it.
+	if dr.a != nil {
+		tag, tagErr := dr.a.Tag()
+		if tagErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{errorKey: errTokenCreation})
+
+			return
+		}
+
+		claims[adminauth.CredentialClaim] = tag
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

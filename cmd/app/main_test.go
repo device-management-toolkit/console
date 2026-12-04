@@ -5,11 +5,10 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
-	"flag"
-	"io"
 	"log"
+	"net"
 	"os"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,6 +18,8 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/app"
+	"github.com/device-management-toolkit/console/internal/authsetup"
 	"github.com/device-management-toolkit/console/internal/certificates"
 	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/secrets"
@@ -28,6 +29,49 @@ type mockCredentialStore struct {
 	values      map[string]string
 	errMap      map[string]error
 	deletedKeys []string
+}
+
+func TestLogSetupURL(t *testing.T) {
+	var output bytes.Buffer
+
+	originalOutput := log.Writer()
+	originalIsTerminal := logWriterIsTerminal
+
+	log.SetOutput(&output)
+	t.Cleanup(func() {
+		log.SetOutput(originalOutput)
+
+		logWriterIsTerminal = originalIsTerminal
+	})
+	t.Setenv("NO_COLOR", "1")
+
+	// Interactive terminal: the URL and token are printed in every build, so a
+	// host without a browser (for example over SSH) can still complete setup.
+	logWriterIsTerminal = func() bool { return true }
+
+	logSetupURL("https://localhost:44283", "one-time-token")
+	assert.Contains(t, output.String(), "Setup URL (one-time token expires in 10 minutes): https://localhost:44283/setup#one-time-token")
+	assert.Contains(t, output.String(), "If the setup page asks for a token, enter: one-time-token")
+
+	output.Reset()
+	logSetupURL("https://localhost:44283", "")
+	assert.Empty(t, output.String(), "nothing to print once setup has completed")
+
+	// Redirected output (file, pipe, journal): the token must not be written.
+	logWriterIsTerminal = func() bool { return false }
+
+	logSetupURL("https://localhost:44283", "one-time-token")
+	assert.NotContains(t, output.String(), "one-time-token")
+	assert.Contains(t, output.String(), "interactive terminal")
+}
+
+func TestSetupURLLogMessageCanBeColored(t *testing.T) {
+	t.Parallel()
+
+	message := setupURLLogMessage("https://localhost:44283", "one-time-token", true)
+
+	assert.Contains(t, message, "\033[1;36mSetup URL\033[0m")
+	assert.Contains(t, message, "\033[1;33mhttps://localhost:44283/setup#one-time-token\033[0m")
 }
 
 func (m *mockCredentialStore) GetKeyValue(key string) (string, error) {
@@ -67,48 +111,6 @@ func (m *mockCredentialStore) DeleteKeyValue(key string) error {
 	return nil
 }
 
-func withStdio(t *testing.T, input string) func() string {
-	t.Helper()
-
-	stdinReader, stdinWriter, err := os.Pipe()
-	require.NoError(t, err)
-	_, err = stdinWriter.WriteString(input)
-	require.NoError(t, err)
-	require.NoError(t, stdinWriter.Close())
-
-	stdoutReader, stdoutWriter, err := os.Pipe()
-	require.NoError(t, err)
-
-	oldStdin, oldStdout := os.Stdin, os.Stdout
-	os.Stdin, os.Stdout = stdinReader, stdoutWriter
-
-	finished := false
-	finish := func() string {
-		if finished {
-			return ""
-		}
-
-		finished = true
-		os.Stdin, os.Stdout = oldStdin, oldStdout
-		_ = stdoutWriter.Close()
-		output, err := io.ReadAll(stdoutReader)
-		require.NoError(t, err)
-
-		_ = stdinReader.Close()
-		_ = stdoutReader.Close()
-
-		return string(output)
-	}
-
-	t.Cleanup(func() {
-		if !finished {
-			finish()
-		}
-	})
-
-	return finish
-}
-
 func TestMainFunction(_ *testing.T) { //nolint:paralleltest // cannot have simultaneous tests modifying env variables.
 	os.Setenv("GIN_MODE", "debug")
 
@@ -126,7 +128,7 @@ func TestMainFunction(_ *testing.T) { //nolint:paralleltest // cannot have simul
 		return nil
 	}
 
-	runAppFunc = func(_ *config.Config, _ logger.Interface) {}
+	runAppFunc = func(_ *config.Config, _ logger.Interface, _ *app.FirstRunSetup) {}
 
 	// Mock certificate functions
 	loadOrGenerateRootCertFunc = func(_ security.Storager, _ bool, _, _, _ string, _ bool) (*x509.Certificate, *rsa.PrivateKey, error) {
@@ -174,7 +176,7 @@ func TestGenerateRandomPassword_SatisfiesPolicy(t *testing.T) {
 		for range 100 {
 			password, err := generateRandomPassword(length)
 			require.NoError(t, err)
-			assert.True(t, isStrongAdminPassword(password), "generated %q fails the policy", password)
+			assert.True(t, secrets.IsStrongAdminPassword(password), "generated %q fails the policy", password)
 		}
 	}
 }
@@ -262,41 +264,6 @@ func TestHandleAdminPassword_AlreadyConfigured(t *testing.T) {
 	handleAdminPassword(cfg)
 
 	assert.Equal(t, "already-set", cfg.AdminPassword)
-}
-
-func TestIsStrongAdminPassword(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		password string
-		want     bool
-	}{
-		{"meets every rule", "P@ssw0rdd", true},
-		{"exactly min length", "P@ssw0rd", true},
-		{"empty", "", false},
-		{"one under min length", "P@ss0rd", false},
-		{"no lowercase", "P@SSW0RD", false},
-		{"no uppercase", "p@ssw0rd", false},
-		{"no digit", "P@ssword", false},
-		{"no symbol", "Passw0rdd", false},
-		// AMT requires the special to come from !@#$%^&*; these do not, but the
-		// admin password never reaches AMT, so they count as a symbol here.
-		{"symbol AMT would not accept as its special", "Passw0rd(", true},
-		{"hyphen counts as a symbol", "Passw0rd-x", true},
-		{"underscore counts as a symbol", "Passw0rd_x", true},
-		// No upper length bound: a long passphrase must not be reported as weak.
-		{"long passphrase", "P@ssw0rd" + strings.Repeat("a", 40), true},
-		{"length counts runes not bytes", "P@ssw0ré", true},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			assert.Equal(t, tc.want, isStrongAdminPassword(tc.password))
-		})
-	}
 }
 
 func TestWarnOnWeakAdminPassword(t *testing.T) { //nolint:paralleltest // rebinds the global log output.
@@ -396,7 +363,9 @@ func TestLoadKeyringAdminCredentialsUsesOnlyKeyring(t *testing.T) {
 		keyringAdminPassword: hash,
 	}}
 
-	require.NoError(t, loadKeyringAdminCredentials(cfg, store))
+	manager, err := loadKeyringAdminCredentials(cfg, store)
+	require.NoError(t, err)
+	require.Nil(t, manager, "no setup when credentials exist")
 	assert.Equal(t, "keyring-user", cfg.AdminUsername)
 	assert.Equal(t, hash, cfg.AdminPassword)
 }
@@ -404,7 +373,7 @@ func TestLoadKeyringAdminCredentialsUsesOnlyKeyring(t *testing.T) {
 func TestLoadKeyringAdminCredentialsUnavailableStoreHasRecoveryGuidance(t *testing.T) {
 	t.Parallel()
 
-	err := loadKeyringAdminCredentials(&config.Config{}, nil)
+	_, err := loadKeyringAdminCredentials(&config.Config{}, nil)
 	require.ErrorIs(t, err, errKeystoreUnavailable)
 	assert.Contains(t, err.Error(), "installed, unlocked, and accessible")
 }
@@ -457,7 +426,7 @@ func TestLoadKeyringAdminCredentialsReadErrorHasRecoveryGuidance(t *testing.T) {
 				AdminUsername: "config-user",
 				AdminPassword: "config-password",
 			}}
-			err := loadKeyringAdminCredentials(cfg, store)
+			_, err := loadKeyringAdminCredentials(cfg, store)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantMessage)
 			assert.Contains(t, err.Error(), "available and unlocked")
@@ -495,7 +464,7 @@ func TestLoadKeyringAdminCredentialsUnavailableServiceDoesNotBootstrap(t *testin
 		AdminPassword: "config-password",
 	}}
 
-	err = loadKeyringAdminCredentials(cfg, store)
+	_, err = loadKeyringAdminCredentials(cfg, store)
 	require.ErrorIs(t, err, serviceErr)
 	assert.Contains(t, err.Error(), "ensure the keyring is available and unlocked")
 	assert.Equal(t, "config-user", cfg.AdminUsername)
@@ -514,175 +483,15 @@ func TestLoadKeyringAdminCredentialsRejectsPartialState(t *testing.T) {
 		keyringAdminUsername: "keyring-user",
 	}}
 
-	err := loadKeyringAdminCredentials(cfg, store)
+	_, err := loadKeyringAdminCredentials(cfg, store)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "partial")
 	assert.Equal(t, "config-user", cfg.AdminUsername)
 	assert.Equal(t, "config-password", cfg.AdminPassword)
 }
 
-//nolint:paralleltest // temporarily replaces process stdin and stdout
-func TestBootstrapKeyringAdminCredentialsRejectsPasswordMismatch(t *testing.T) {
-	finishStdio := withStdio(t, "admin\nFirst-Pass1\nSecond-Pass1\nSecond-Pass1\nSecond-Pass1\n")
-
-	cfg := &config.Config{}
-	store := &mockCredentialStore{values: map[string]string{}}
-
-	err := bootstrapKeyringAdminCredentials(cfg, store)
-	require.ErrorIs(t, err, errPasswordConfirmation)
-	assert.Empty(t, store.values, "mismatched input must not write credentials")
-	assert.Empty(t, cfg.AdminUsername)
-	assert.Empty(t, cfg.AdminPassword)
-	finishStdio()
-}
-
-//nolint:paralleltest // temporarily replaces process stdin and stdout
-func TestBootstrapKeyringAdminCredentialsRejectsWeakPassword(t *testing.T) {
-	for _, password := range []string{"weak", "aaaaaaaa", "éñøü", "password", "Password1", "password1!", "PASSWORD1!", "Passwords!"} {
-		t.Run(password, func(t *testing.T) {
-			finishStdio := withStdio(t, "admin\n"+strings.Repeat(password+"\n", maxPasswordAttempts))
-
-			cfg := &config.Config{}
-			store := &mockCredentialStore{values: map[string]string{}}
-
-			err := bootstrapKeyringAdminCredentials(cfg, store)
-			require.ErrorIs(t, err, errWeakAdminPassword)
-			assert.Empty(t, store.values, "weak input must not write credentials")
-			assert.Empty(t, cfg.AdminUsername)
-			assert.Empty(t, cfg.AdminPassword)
-			finishStdio()
-		})
-	}
-}
-
-//nolint:paralleltest // temporarily replaces process stdin
-func TestBootstrapKeyringAdminCredentialsRetriesWeakPassword(t *testing.T) {
-	finishStdio := withStdio(t, "admin\nweak\npassword\nValid-Pass1\nValid-Pass1\n")
-
-	cfg := &config.Config{}
-	store := &mockCredentialStore{values: map[string]string{}}
-	require.NoError(t, bootstrapKeyringAdminCredentials(cfg, store))
-	assert.Equal(t, "admin", cfg.AdminUsername)
-	assert.True(t, secrets.VerifyPBKDF2Hash(cfg.AdminPassword, "Valid-Pass1"))
-	assert.Equal(t, cfg.AdminPassword, store.values[keyringAdminPassword])
-	finishStdio()
-}
-
-//nolint:paralleltest // temporarily replaces process stdin and stdout
-func TestBootstrapKeyringAdminCredentialsRetriesInvalidUsername(t *testing.T) {
-	finishStdio := withStdio(t, "\nbad name\nvalid_user\nValid-Pass1\nValid-Pass1\n")
-	cfg := &config.Config{}
-	store := &mockCredentialStore{values: map[string]string{}}
-
-	require.NoError(t, bootstrapKeyringAdminCredentials(cfg, store))
-	assert.Equal(t, "valid_user", cfg.AdminUsername)
-	finishStdio()
-}
-
-func TestIsValidAdminUsername(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		username string
-		want     bool
-	}{
-		{name: "valid", username: "admin_user-1.test", want: true},
-		{name: "empty", username: "", want: false},
-		{name: "too long", username: strings.Repeat("a", 65), want: false},
-		{name: "whitespace", username: "admin user", want: false},
-		{name: "non-ASCII", username: "管理员", want: false},
-		{name: "invalid leading character", username: ".admin", want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.want, isValidAdminUsername(tt.username))
-		})
-	}
-}
-
-//nolint:paralleltest // temporarily replaces process stdin and stdout
-func TestBootstrapKeyringAdminCredentialsRejectsPasswordWhitespace(t *testing.T) {
-	finishStdio := withStdio(t, "admin\n Valid-Pass1\nValid-Pass1 \nValid-Pass1\nValid-Pass1\n")
-	cfg := &config.Config{}
-	store := &mockCredentialStore{values: map[string]string{}}
-
-	require.NoError(t, bootstrapKeyringAdminCredentials(cfg, store))
-	assert.True(t, secrets.VerifyPBKDF2Hash(cfg.AdminPassword, "Valid-Pass1"))
-	finishStdio()
-}
-
-//nolint:paralleltest // temporarily replaces process stdin and stdout
-func TestBootstrapKeyringAdminCredentialsRollsBackUsernameOnPasswordWriteFailure(t *testing.T) {
-	finishStdio := withStdio(t, "admin\nValid-Pass1\nValid-Pass1\n")
-	storeErr := errors.New("keyring write failed")
-	store := &mockCredentialStore{
-		values: map[string]string{},
-		errMap: map[string]error{keyringAdminPassword + ":set": storeErr},
-	}
-	cfg := &config.Config{}
-
-	err := bootstrapKeyringAdminCredentials(cfg, store)
-	require.ErrorIs(t, err, storeErr)
-	assert.Empty(t, store.values)
-	assert.Equal(t, []string{keyringAdminUsername}, store.deletedKeys)
-	assert.Empty(t, cfg.AdminUsername)
-	assert.Empty(t, cfg.AdminPassword)
-	finishStdio()
-}
-
-//nolint:paralleltest // temporarily replaces process stdin and stdout
-func TestLoadKeyringAdminCredentialsReusesStoredCredentialsWithoutPrompting(t *testing.T) {
-	hash, err := secrets.GeneratePBKDF2Hash("valid-password")
-	require.NoError(t, err)
-
-	store := &mockCredentialStore{values: map[string]string{
-		keyringAdminUsername: "valid_user",
-		keyringAdminPassword: hash,
-	}}
-	cfg := &config.Config{}
-	finishStdio := withStdio(t, "")
-
-	require.NoError(t, loadKeyringAdminCredentials(cfg, store))
-	assert.Equal(t, "valid_user", cfg.AdminUsername)
-	assert.Equal(t, hash, cfg.AdminPassword)
-	assert.Empty(t, finishStdio(), "reusing keyring credentials must not prompt")
-}
-
-//nolint:paralleltest // mutates global config and flag state
-func TestHandleAdminCredentials_FirstRunBootstrapsAndPersistsToKeyring(t *testing.T) {
-	configFile := filepath.Join(t.TempDir(), "config.yml")
-	initialConfig := []byte("auth:\n  jwtExpiration: 24h\n")
-	require.NoError(t, os.WriteFile(configFile, initialConfig, 0o600))
-
-	flagValue := flag.Lookup("config")
-	if flagValue == nil {
-		flag.String("config", "", "path to config file")
-
-		flagValue = flag.Lookup("config")
-	}
-
-	oldConfigValue := flagValue.Value.String()
-
-	require.NoError(t, flag.Set("config", configFile))
-
-	t.Cleanup(func() {
-		_ = flag.Set("config", oldConfigValue)
-	})
-
-	const plaintextPassword = "Valid-Setup9"
-
-	finishStdio := withStdio(t, "admin\n\n"+plaintextPassword+"\nwrong\n"+plaintextPassword+"\n")
-
-	var logOutput bytes.Buffer
-
-	oldLogOutput := log.Writer()
-
-	log.SetOutput(&logOutput)
-
-	t.Cleanup(func() { log.SetOutput(oldLogOutput) })
-
+//nolint:paralleltest // mutates the global keyring factory
+func TestHandleAdminCredentials_FirstRunCreatesSetupTokenWithoutPrompting(t *testing.T) {
 	store := &mockCredentialStore{values: map[string]string{}}
 	origFunc := newKeyringStorageFunc
 	newKeyringStorageFunc = func() credentialStore { return store }
@@ -690,42 +499,13 @@ func TestHandleAdminCredentials_FirstRunBootstrapsAndPersistsToKeyring(t *testin
 	t.Cleanup(func() { newKeyringStorageFunc = origFunc })
 
 	cfg := &config.Config{Auth: config.Auth{SecretBackend: "keyring"}}
-	handleAdminCredentials(cfg)
+	manager := handleAdminCredentials(cfg)
 
-	stdout := finishStdio()
-
-	assert.Equal(t, "admin", cfg.AdminUsername)
-	assert.True(t, secrets.VerifyPBKDF2Hash(cfg.AdminPassword, plaintextPassword))
-	assert.Equal(t, "admin", store.values[keyringAdminUsername])
-	assert.Equal(t, cfg.AdminPassword, store.values[keyringAdminPassword])
-	assert.NotEqual(t, plaintextPassword, store.values[keyringAdminPassword])
-	assert.Len(t, store.values, 2)
-	assert.NotContains(t, stdout, plaintextPassword)
-	assert.NotContains(t, logOutput.String(), plaintextPassword)
-
-	configData, err := os.ReadFile(configFile)
-	require.NoError(t, err)
-	assert.Equal(t, initialConfig, configData, "keyring setup must not modify config.yml")
-	assert.NotContains(t, string(configData), plaintextPassword)
-}
-
-//nolint:paralleltest // mutates os.Stdin
-func TestBootstrapKeyringAdminCredentialsFailsAfterConfirmationRetries(t *testing.T) {
-	oldStdin := os.Stdin
-	reader, writer, err := os.Pipe()
-	require.NoError(t, err)
-	_, err = writer.WriteString("admin\nValid-Pass1\nwrong-1\nwrong-2\nwrong-3\n")
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-
-	os.Stdin = reader
-
-	t.Cleanup(func() { os.Stdin = oldStdin; _ = reader.Close() })
-
-	store := &mockCredentialStore{values: map[string]string{}}
-	err = bootstrapKeyringAdminCredentials(&config.Config{}, store)
-	require.ErrorIs(t, err, errPasswordConfirmation)
-	assert.Empty(t, store.values, "credentials must not be stored after failed confirmation")
+	assert.Empty(t, store.values, "first-run startup must not write credentials")
+	assert.Empty(t, cfg.AdminUsername)
+	assert.Empty(t, cfg.AdminPassword)
+	require.NotNil(t, manager)
+	assert.NotEmpty(t, manager.SetupToken())
 }
 
 //nolint:paralleltest // mutates the global newKeyringStorageFunc
@@ -775,4 +555,28 @@ func TestHandleAdminCredentials_ConfigBackendDoesNotUseKeyring(t *testing.T) {
 	assert.Zero(t, callCount)
 	assert.Equal(t, "config-user", cfg.AdminUsername)
 	assert.Equal(t, "config-password", cfg.AdminPassword)
+}
+
+func TestPrepareSetupListener(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{}
+	setup, err := prepareSetupListener(cfg, nil)
+	require.NoError(t, err)
+	require.Nil(t, setup, "no listener unless setup is pending")
+
+	manager, err := authsetup.NewManager(&mockCredentialStore{values: map[string]string{}})
+	require.NoError(t, err)
+
+	setup, err = prepareSetupListener(cfg, manager)
+	require.NoError(t, err)
+	require.NotNil(t, setup)
+	require.Same(t, manager, setup.Manager)
+
+	t.Cleanup(func() { _ = setup.Listener.Close() })
+
+	addr, ok := setup.Listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	require.True(t, addr.IP.IsLoopback(), "setup listener must bind to loopback only")
+	require.Equal(t, "https://localhost:"+strconv.Itoa(addr.Port), cfg.SetupAPIBase)
 }

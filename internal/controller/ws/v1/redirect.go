@@ -13,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
@@ -23,13 +24,16 @@ type RedirectRoutes struct {
 	d devices.Feature
 	l logger.Interface
 	u Upgrader
+	// a is nil unless the standalone keyring backend is active.
+	a adminauth.Feature
 }
 
-func RegisterRoutes(r *gin.Engine, l logger.Interface, t devices.Feature, u Upgrader) {
+func RegisterRoutes(r *gin.Engine, l logger.Interface, t devices.Feature, u Upgrader, a adminauth.Feature) {
 	rr := &RedirectRoutes{
 		t,
 		l,
 		u,
+		a,
 	}
 	r.GET("/relay/webrelay.ashx", rr.websocketHandler)
 }
@@ -139,6 +143,16 @@ func (r *RedirectRoutes) validateRedirectionToken(c *gin.Context, tokenString st
 		http.Error(c.Writer, "token not authorized for this device", http.StatusForbidden)
 
 		return false
+	}
+
+	// Keyring mode: reject tokens issued before the last password change.
+	if r.a != nil {
+		tag, _ := (*claims)[adminauth.CredentialClaim].(string)
+		if !r.a.Valid(tag) {
+			http.Error(c.Writer, "invalid access token", http.StatusUnauthorized)
+
+			return false
+		}
 	}
 
 	return true

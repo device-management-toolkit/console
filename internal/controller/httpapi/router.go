@@ -40,7 +40,7 @@ func NewRouter(handler *gin.Engine, l logger.Interface, t usecase.Usecases, cfg 
 	fuegoAdapter.AddToGinRouter(handler)
 
 	// Public routes
-	login := v1.NewLoginRoute(cfg)
+	login := v1.NewLoginRoute(cfg, t.AdminAuth)
 	handler.POST("/api/v1/authorize", login.Login)
 	// Public so an expired session can still clear its cookies.
 	handler.POST("/api/v1/authorize/logout", login.Logout)
@@ -70,10 +70,15 @@ func NewRouter(handler *gin.Engine, l logger.Interface, t usecase.Usecases, cfg 
 
 	registerCustomValidators(l)
 
+	// Keyring-backed standalone auth only; other modes keep their existing routes.
+	if t.AdminAuth != nil {
+		protected.POST("/v1/authorize/password", login.ChangePassword)
+	}
+
 	// Routers
 	h2 := protected.Group("/v1")
 	{
-		v1.NewDeviceRoutes(h2, t.Devices, l)
+		v1.NewDeviceRoutes(h2, t.Devices, l, t.AdminAuth)
 		v1.NewAmtRoutes(h2, t.Devices, t.AMTExplorer, t.Exporter, l)
 		v1.NewCIRACertRoutes(h2, l, cfg)
 		v1.NewServerRoutes(h2, cfg)
@@ -93,7 +98,7 @@ func NewRouter(handler *gin.Engine, l logger.Interface, t usecase.Usecases, cfg 
 		v2.NewAmtRoutes(h3, t.Devices, l)
 	}
 
-	v1.NewPackageRoutes(protected, packaging.New(cfg, l), l)
+	v1.NewPackageRoutes(protected, packaging.New(cfg, l).WithCredentialTags(t.AdminAuth), l)
 }
 
 func registerCustomValidators(l logger.Interface) {
