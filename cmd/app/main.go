@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
 	"math/big"
+	"net"
 	"os"
 	"strings"
 
@@ -13,6 +15,7 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/app"
+	"github.com/device-management-toolkit/console/internal/authsetup"
 	"github.com/device-management-toolkit/console/internal/certificates"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi"
 	"github.com/device-management-toolkit/console/pkg/logger"
@@ -51,8 +54,8 @@ var (
 var (
 	initializeConfigFunc = config.NewConfig
 	initializeAppFunc    = app.Init
-	runAppFunc           = func(cfg *config.Config, log logger.Interface) {
-		app.Run(cfg, log)
+	runAppFunc           = func(cfg *config.Config, log logger.Interface, setup *app.FirstRunSetup) {
+		app.Run(cfg, log, setup)
 	}
 	// Certificate loading functions for testability.
 	loadOrGenerateRootCertFunc      = certificates.LoadOrGenerateRootCertificateWithVault
@@ -86,7 +89,12 @@ func main() {
 	l := logger.New(cfg.Level)
 
 	handleEncryptionKey(cfg)
-	handleAdminCredentials(cfg)
+	setupManager := handleAdminCredentials(cfg)
+
+	setup, err := prepareSetupListener(cfg, setupManager)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// Run with system tray (if built with tray tag and --tray flag) or standard mode
 	if config.TrayMode && !trayBuildEnabled {
@@ -94,11 +102,100 @@ func main() {
 	}
 
 	if trayBuildEnabled && config.TrayMode {
-		runWithTray(cfg, l)
+		runWithTray(cfg, l, setup)
 	} else {
+		logSetupURL(cfg.SetupAPIBase, setupToken(setup))
 		handleDebugMode(cfg, l)
-		runAppFunc(cfg, l)
+		runAppFunc(cfg, l, setup)
 	}
+}
+
+// prepareSetupListener binds the loopback setup listener when first-run setup
+// is pending. The token stays in the Manager; only the non-secret listener URL
+// is put in cfg, for the UI.
+func prepareSetupListener(cfg *config.Config, manager *authsetup.Manager) (*app.FirstRunSetup, error) {
+	if manager == nil {
+		return nil, nil
+	}
+
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("start local setup listener: %w", err)
+	}
+
+	// A bound TCP listener's address always has a port.
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+
+	cfg.SetupAPIBase = "https://localhost:" + port
+
+	return &app.FirstRunSetup{Manager: manager, Listener: listener}, nil
+}
+
+// setupToken returns the pending one-time setup token, or "".
+func setupToken(setup *app.FirstRunSetup) string {
+	if setup == nil {
+		return ""
+	}
+
+	return setup.Manager.SetupToken()
+}
+
+// setupPageURL returns the token-free loopback setup page while first-run
+// setup is pending. The page asks for the token printed on the terminal, so
+// the token never appears in the launched browser's (or tray's) arguments.
+func setupPageURL(cfg *config.Config) string {
+	if cfg.SetupAPIBase == "" {
+		return ""
+	}
+
+	return cfg.SetupAPIBase + authsetup.SetupPagePath
+}
+
+// logWriterIsTerminal reports whether log output goes to an interactive
+// terminal rather than a file, pipe, or journal. Replaceable in tests.
+var logWriterIsTerminal = func() bool {
+	file, ok := log.Writer().(*os.File)
+	if !ok {
+		return false
+	}
+
+	info, err := file.Stat()
+
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// logSetupURL prints the setup URL and token while first-run setup is pending,
+// in every build: the browser and tray open the setup page without the token,
+// and a host without a browser needs the URL too.
+func logSetupURL(setupAPIBase, token string) {
+	if setupAPIBase == "" || token == "" {
+		return
+	}
+
+	// The token must never reach a file. When output is redirected (log file,
+	// pipe, service journal), say where to get it instead.
+	if !logWriterIsTerminal() {
+		log.Print(setupTerminalRequiredMessage)
+
+		return
+	}
+
+	log.Print(setupURLLogMessage(setupAPIBase, token, os.Getenv("NO_COLOR") == ""))
+}
+
+const setupTerminalRequiredMessage = "First-run administrator setup is pending. The one-time setup token is shown only " +
+	"on an interactive terminal and is never written to logs; run Console from a terminal to complete setup."
+
+func setupURLLogMessage(setupAPIBase, token string, color bool) string {
+	if color {
+		return fmt.Sprintf("\033[1;36mSetup URL\033[0m (one-time token expires in 10 minutes): \033[1;33m%s%s#%s\033[0m\n"+
+			"If the setup page asks for a token, enter: \033[1;33m%s\033[0m", setupAPIBase, authsetup.SetupPagePath, token, token)
+	}
+
+	return fmt.Sprintf("Setup URL (one-time token expires in 10 minutes): %s%s#%s\n"+
+		"If the setup page asks for a token, enter: %s", setupAPIBase, authsetup.SetupPagePath, token, token)
 }
 
 func setupCIRACertificates(cfg *config.Config, secretsClient security.Storager) error {
@@ -126,7 +223,7 @@ func handleDebugMode(cfg *config.Config, l logger.Interface) {
 		return
 	}
 
-	if os.Getenv("GIN_MODE") != "debug" {
+	if cfg.SetupAPIBase != "" || os.Getenv("GIN_MODE") != "debug" {
 		go launchBrowser(cfg)
 	}
 }

@@ -274,3 +274,28 @@ func TestLaunchBrowserBracketedIPv6LoopbackStrippedThenRewrapped(t *testing.T) {
 
 	mockCmdExecutor.AssertExpectations(t)
 }
+
+func TestLaunchBrowserSetupOpensTokenFreePage(t *testing.T) { //nolint:paralleltest // cannot have simultaneous tests modifying executor.
+	mockCmdExecutor := new(MockCommandExecutor)
+	original := cmdExecutor
+
+	t.Cleanup(func() { cmdExecutor = original })
+
+	cmdExecutor = mockCmdExecutor
+
+	cfg := &config.Config{
+		HTTP: config.HTTP{Host: "myserver", Port: "8443"},
+		Auth: config.Auth{
+			SetupAPIBase: "https://localhost:12345",
+		},
+	}
+
+	// The token must never reach the browser's process arguments; the page
+	// asks for the token printed on the terminal.
+	cmd, args := expectedOpenBrowserArgs("https://localhost:12345/setup")
+	mockCmdExecutor.On("Execute", cmd, args).Return(nil)
+
+	launchBrowser(cfg)
+
+	mockCmdExecutor.AssertExpectations(t)
+}
