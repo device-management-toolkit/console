@@ -16,7 +16,7 @@ require (
 	github.com/go-fuego/fuego v0.21.0
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/go-xmlfmt/xmlfmt v1.1.3
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/golang-migrate/migrate/v4 v4.20.1
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
