@@ -88,7 +88,7 @@ func main() {
 
 	l := logger.New(cfg.Level)
 
-	handleEncryptionKey(cfg)
+	handleEncryptionKey(cfg, secretsClient)
 	setupManager := handleAdminCredentials(cfg)
 
 	setup, err := prepareSetupListener(cfg, setupManager)
@@ -249,21 +249,16 @@ func handleSecretsConfig(cfg *config.Config) (security.Storager, error) {
 	return secretsClient, nil
 }
 
-func handleEncryptionKey(cfg *config.Config) {
-	// If encryption key is already provided via config/env, just use it
+func handleEncryptionKey(cfg *config.Config, remoteStorage security.Storager) {
+	// If encryption key is already provided via config/env, use it and sync it to Vault
 	if cfg.EncryptionKey != "" {
 		log.Println("Encryption key loaded from environment")
+		syncKeyToRemote(cfg.EncryptionKey, remoteStorage)
 
 		return
 	}
 
 	toolkitCrypto := security.Crypto{}
-
-	// Try to initialize secret store client for encryption key retrieval
-	remoteStorage, err := handleSecretsConfig(cfg)
-	if err != nil {
-		remoteStorage = nil
-	}
 
 	// Try remote storage first
 	if done := tryRemoteStorage(cfg, remoteStorage); done {
@@ -384,14 +379,28 @@ func tryLocalStorage(cfg *config.Config, localStorage, remoteStorage security.St
 	return false
 }
 
-// syncKeyToRemote syncs an encryption key to the remote storage if available.
+// syncKeyToRemote writes key to remote storage. Nothing stored yet: write it. Same
+// key already stored: no write needed. A different key already stored: warn and
+// leave it as is - every password in the database is encrypted with that key, and
+// overwriting it would make all of them permanently undecryptable.
 func syncKeyToRemote(key string, remoteStorage security.Storager) {
 	if remoteStorage == nil {
 		return
 	}
 
-	if err := remoteStorage.SetKeyValue("default-security-key", key); err != nil {
-		log.Printf("Warning: Failed to sync key to secret store: %v", err)
+	stored, err := remoteStorage.GetKeyValue("default-security-key")
+	if err == nil && stored == key {
+		return
+	}
+
+	if err == nil && stored != key {
+		log.Printf("Warning: encryption key in the secret store differs from the configured one.")
+
+		return
+	}
+
+	if setErr := remoteStorage.SetKeyValue("default-security-key", key); setErr != nil {
+		log.Printf("Warning: Failed to sync key to secret store: %v", setErr)
 	} else {
 		log.Println("Encryption key synced to secret store")
 	}

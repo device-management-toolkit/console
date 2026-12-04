@@ -251,6 +251,96 @@ func TestCheckStoredEncryptionKey(t *testing.T) { //nolint:paralleltest // rebin
 	}
 }
 
+// TestHandleEncryptionKey_EnvKeySyncsToVault covers the one new behavior: a key
+// supplied via env/config must still end up in Vault, not just in memory.
+func TestHandleEncryptionKey_EnvKeySyncsToVault(t *testing.T) {
+	t.Parallel()
+
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	store := &mockCredentialStore{}
+	cfg := &config.Config{App: config.App{EncryptionKey: key}}
+
+	handleEncryptionKey(cfg, store)
+
+	assert.Equal(t, key, cfg.EncryptionKey)
+	assert.Equal(t, key, store.values["default-security-key"])
+}
+
+// TestHandleEncryptionKey_EnvKeyNoVaultConfigured covers the same branch with no
+// secret store at all, confirming the sync attempt is a harmless no-op.
+func TestHandleEncryptionKey_EnvKeyNoVaultConfigured(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{App: config.App{EncryptionKey: "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"}}
+
+	handleEncryptionKey(cfg, nil)
+
+	assert.Equal(t, "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL", cfg.EncryptionKey)
+}
+
+// TestHandleEncryptionKey_EnvKeyMatchesStored covers the no-write case: nothing is
+// sent to Vault when the stored key already matches the configured one.
+func TestHandleEncryptionKey_EnvKeyMatchesStored(t *testing.T) { //nolint:paralleltest // rebinds the shared log output
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	var out bytes.Buffer
+
+	log.SetOutput(&out)
+
+	defer log.SetOutput(os.Stderr)
+
+	store := &mockCredentialStore{
+		values: map[string]string{"default-security-key": key},
+		errMap: map[string]error{"default-security-key:set": errors.New("must not be called")},
+	}
+	cfg := &config.Config{App: config.App{EncryptionKey: key}}
+
+	handleEncryptionKey(cfg, store)
+
+	assert.Equal(t, key, store.values["default-security-key"])
+	assert.NotContains(t, out.String(), "Failed to sync")
+}
+
+// TestHandleEncryptionKey_EnvKeyDiffersFromStored covers the mismatch case: the
+// stored key is left alone and a warning is logged, since existing data is
+// encrypted with the stored key, not the configured one.
+func TestHandleEncryptionKey_EnvKeyDiffersFromStored(t *testing.T) { //nolint:paralleltest // rebinds the shared log output
+	var out bytes.Buffer
+
+	log.SetOutput(&out)
+
+	defer log.SetOutput(os.Stderr)
+
+	store := &mockCredentialStore{values: map[string]string{"default-security-key": "stored-key"}}
+	cfg := &config.Config{App: config.App{EncryptionKey: "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"}}
+
+	handleEncryptionKey(cfg, store)
+
+	assert.Equal(t, "stored-key", store.values["default-security-key"], "stored key must not be overwritten")
+	assert.Contains(t, out.String(), "differs from the configured one")
+}
+
+// TestHandleEncryptionKey_VaultWriteFailureWarnsAndContinues covers a Vault write
+// failure (e.g. sealed Vault or no permission): startup must continue with a warning.
+func TestHandleEncryptionKey_VaultWriteFailureWarnsAndContinues(t *testing.T) { //nolint:paralleltest // rebinds the shared log output
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	var out bytes.Buffer
+
+	log.SetOutput(&out)
+
+	defer log.SetOutput(os.Stderr)
+
+	store := &mockCredentialStore{errMap: map[string]error{"default-security-key:set": errors.New("sealed")}}
+	cfg := &config.Config{App: config.App{EncryptionKey: key}}
+
+	handleEncryptionKey(cfg, store)
+
+	assert.Equal(t, key, cfg.EncryptionKey, "startup must continue with the configured key")
+	assert.Contains(t, out.String(), "Failed to sync key to secret store")
+}
+
 // TestHandleAdminPassword_AlreadyConfigured tests when password is already set.
 func TestHandleAdminPassword_AlreadyConfigured(t *testing.T) {
 	t.Parallel()
