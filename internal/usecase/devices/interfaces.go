@@ -53,6 +53,9 @@ type (
 		GetDiscovered(ctx context.Context, top, skip int, tenantID string) ([]entity.Device, error)
 		GetDeviceStateCounts(ctx context.Context, tenantID string) (activated, discovered int, err error)
 		UpdateConnectionStatus(ctx context.Context, guid string, status bool) error
+		SetConnectionInstance(ctx context.Context, guid, instanceName string) error
+		ClearConnectionInstance(ctx context.Context, guid, instanceName string) error
+		ClearInstanceStatus(ctx context.Context, instanceName string) error
 		UpdateLastSeen(ctx context.Context, guid string) error
 	}
 	Feature interface {
@@ -64,6 +67,9 @@ type (
 		// authenticate by GUID and cannot present a tenant.
 		GetByGUID(ctx context.Context, guid string, includeSecrets bool) (*dto.Device, error)
 		UpdateConnectionStatus(ctx context.Context, guid string, status bool) error
+		SetConnectionInstance(ctx context.Context, guid, instanceName string) error
+		ClearConnectionInstance(ctx context.Context, guid, instanceName string) error
+		ClearInstanceStatus(ctx context.Context, instanceName string) error
 		UpdateLastSeen(ctx context.Context, guid string) error
 		GetDistinctTags(ctx context.Context, tenantID string) ([]string, error)
 		GetByTags(ctx context.Context, tags, method string, limit, offset int, tenantID string) ([]dto.Device, error)

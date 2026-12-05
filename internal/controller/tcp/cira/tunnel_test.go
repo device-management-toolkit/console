@@ -1,8 +1,10 @@
 package cira
 
 import (
+	"context"
 	"errors"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -106,7 +108,7 @@ func TestConnectionContext_cleanup_UpdateConnectionStatusError(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	mockDevices := mocks.NewMockDeviceManagementFeature(ctrl)
-	mockDevices.EXPECT().UpdateConnectionStatus(gomock.Any(), "test-device", false).Return(errors.New("db error"))
+	mockDevices.EXPECT().ClearConnectionInstance(gomock.Any(), "test-device", "console-instance").Return(errors.New("db error"))
 
 	log := logger.New("error")
 	handler := NewAPFHandler(mockDevices, log)
@@ -119,6 +121,7 @@ func TestConnectionContext_cleanup_UpdateConnectionStatusError(t *testing.T) {
 		handler:       handler,
 		devices:       mockDevices,
 		log:           log,
+		instanceName:  "console-instance",
 	}
 
 	wsman.SetConnectionEntry("test-device", &wsman.ConnectionEntry{})
@@ -152,7 +155,7 @@ func runCleanupTest(t *testing.T, tt cleanupTestCase) {
 	var devicesFeature devices.Feature
 
 	if tt.authenticated && tt.deviceID != "" {
-		mockDevices.EXPECT().UpdateConnectionStatus(gomock.Any(), tt.deviceID, false).Return(nil)
+		mockDevices.EXPECT().ClearConnectionInstance(gomock.Any(), tt.deviceID, "console-instance").Return(nil)
 		devicesFeature = mockDevices
 	}
 
@@ -185,6 +188,7 @@ func setupConnectionContext(t *testing.T, session *apf.Session, authenticated bo
 		authenticated: authenticated,
 		handler:       handler,
 		devices:       devicesFeature,
+		instanceName:  "console-instance",
 	}
 }
 
@@ -231,17 +235,18 @@ func TestConnectionContext_registerDevice(t *testing.T) {
 		ctrl := gomock.NewController(t)
 
 		mockDevices := mocks.NewMockDeviceManagementFeature(ctrl)
-		mockDevices.EXPECT().UpdateConnectionStatus(gomock.Any(), "dev-123", true).Return(nil)
+		mockDevices.EXPECT().SetConnectionInstance(gomock.Any(), "dev-123", "console-instance").Return(nil)
 
 		log := logger.New("error")
 		handler := NewAPFHandler(mockDevices, log)
 		handler.deviceID = "dev-123"
 
 		ctx := &connectionContext{
-			conn:    &fakeConn{},
-			handler: handler,
-			devices: mockDevices,
-			log:     log,
+			conn:         &fakeConn{},
+			handler:      handler,
+			devices:      mockDevices,
+			log:          log,
+			instanceName: "console-instance",
 		}
 
 		ctx.registerDevice()
@@ -253,30 +258,214 @@ func TestConnectionContext_registerDevice(t *testing.T) {
 		t.Cleanup(func() { wsman.RemoveConnection("dev-123") })
 	})
 
-	t.Run("registration continues when UpdateConnectionStatus fails", func(t *testing.T) {
+	t.Run("registration fails without replacing the existing connection when ownership update fails", func(t *testing.T) {
 		t.Parallel()
 
 		ctrl := gomock.NewController(t)
 
 		mockDevices := mocks.NewMockDeviceManagementFeature(ctrl)
-		mockDevices.EXPECT().UpdateConnectionStatus(gomock.Any(), "dev-456", true).Return(errors.New("db error"))
+		mockDevices.EXPECT().SetConnectionInstance(gomock.Any(), "dev-456", "console-instance").Return(errors.New("db error"))
 
 		log := logger.New("error")
 		handler := NewAPFHandler(mockDevices, log)
 		handler.deviceID = "dev-456"
 
 		ctx := &connectionContext{
-			conn:    &fakeConn{},
-			handler: handler,
-			devices: mockDevices,
-			log:     log,
+			conn:         &fakeConn{},
+			handler:      handler,
+			devices:      mockDevices,
+			log:          log,
+			instanceName: "console-instance",
 		}
 
-		ctx.registerDevice()
-
-		assert.True(t, ctx.authenticated)
-		assert.NotNil(t, wsman.GetConnectionEntry("dev-456"))
-
+		previous := &wsman.ConnectionEntry{}
+		wsman.SetConnectionEntry("dev-456", previous)
 		t.Cleanup(func() { wsman.RemoveConnection("dev-456") })
+
+		assert.False(t, ctx.registerDevice())
+		assert.False(t, ctx.authenticated)
+		assert.Same(t, previous, wsman.GetConnectionEntry("dev-456"))
 	})
+}
+
+func TestConnectionContext_cleanup_StaleConnectionDoesNotClearOwnership(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	mockDevices := mocks.NewMockDeviceManagementFeature(ctrl)
+
+	log := logger.New("error")
+	handler := NewAPFHandler(mockDevices, log)
+	handler.deviceID = "stale-test-device"
+	oldDevice := &wsman.ConnectionEntry{}
+
+	wsman.SetConnectionEntry("stale-test-device", &wsman.ConnectionEntry{})
+	t.Cleanup(func() { wsman.RemoveConnection("stale-test-device") })
+
+	ctx := &connectionContext{
+		session:       &apf.Session{Timer: time.NewTimer(time.Hour)},
+		authenticated: true,
+		handler:       handler,
+		devices:       mockDevices,
+		device:        oldDevice,
+		instanceName:  "console-instance",
+		log:           log,
+	}
+
+	ctx.cleanup()
+
+	assert.NotNil(t, wsman.GetConnectionEntry("stale-test-device"))
+}
+
+func TestServer_ShutdownClearsInstanceStatus(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	mockDevices := mocks.NewMockDeviceManagementFeature(ctrl)
+	mockDevices.EXPECT().ClearInstanceStatus(gomock.Any(), "console-instance").Return(nil)
+
+	s := &Server{
+		devices:      mockDevices,
+		instanceName: "console-instance",
+		log:          logger.New("error"),
+	}
+
+	require.NoError(t, s.Shutdown())
+}
+
+func TestConnectionContext_CleanupSerializesReconnect(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	mockDevices := mocks.NewMockDeviceManagementFeature(ctrl)
+	cleanupStarted := make(chan struct{})
+	allowCleanup := make(chan struct{})
+	cleanupDone := make(chan struct{})
+	reconnectDone := make(chan bool, 1)
+	registrationStarted := make(chan struct{})
+
+	const deviceID = "concurrent-reconnect-device"
+
+	mockDevices.EXPECT().ClearConnectionInstance(gomock.Any(), deviceID, "console-instance").
+		DoAndReturn(func(_ context.Context, _, _ string) error {
+			close(cleanupStarted)
+			<-allowCleanup
+
+			return nil
+		})
+	mockDevices.EXPECT().SetConnectionInstance(gomock.Any(), deviceID, "console-instance").Return(nil)
+
+	log := logger.New("error")
+	handler := NewAPFHandler(mockDevices, log)
+	handler.deviceID = deviceID
+	oldDevice := &wsman.ConnectionEntry{}
+	wsman.SetConnectionEntry(deviceID, oldDevice)
+	t.Cleanup(func() { wsman.RemoveConnection(deviceID) })
+
+	oldContext := &connectionContext{
+		authenticated: true,
+		handler:       handler,
+		devices:       mockDevices,
+		device:        oldDevice,
+		instanceName:  "console-instance",
+		log:           log,
+	}
+	newContext := &connectionContext{
+		conn:         &fakeConn{},
+		handler:      handler,
+		devices:      mockDevices,
+		instanceName: "console-instance",
+		log:          log,
+	}
+
+	go func() {
+		oldContext.cleanup()
+		close(cleanupDone)
+	}()
+
+	<-cleanupStarted
+
+	go func() {
+		close(registrationStarted)
+
+		reconnectDone <- newContext.registerDevice()
+	}()
+
+	<-registrationStarted
+	close(allowCleanup)
+	<-cleanupDone
+	require.True(t, <-reconnectDone)
+	assert.Same(t, newContext.device, wsman.GetConnectionEntry(deviceID))
+}
+
+func TestServer_ShutdownPreventsDeviceRegistration(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	mockDevices := mocks.NewMockDeviceManagementFeature(ctrl)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	mockDevices.EXPECT().ClearInstanceStatus(gomock.Any(), "console-instance").
+		DoAndReturn(func(_ context.Context, _ string) error {
+			_, acceptErr := listener.Accept()
+			assert.ErrorIs(t, acceptErr, net.ErrClosed)
+
+			return nil
+		})
+
+	log := logger.New("error")
+	server := &Server{
+		listener:     listener,
+		devices:      mockDevices,
+		instanceName: "console-instance",
+		log:          log,
+	}
+	require.NoError(t, server.Shutdown())
+
+	handler := NewAPFHandler(mockDevices, log)
+	handler.deviceID = "shutdown-device"
+	ctx := &connectionContext{
+		conn:         &fakeConn{},
+		handler:      handler,
+		devices:      mockDevices,
+		instanceName: "console-instance",
+		server:       server,
+		log:          log,
+	}
+	assert.False(t, ctx.registerDevice())
+	assert.Nil(t, wsman.GetConnectionEntry("shutdown-device"))
+}
+
+func TestNewServer_InvalidCertificate(t *testing.T) {
+	t.Parallel()
+
+	server, err := NewServer("missing-cert.pem", "missing-key.pem", "console-instance", nil, logger.New("error"))
+	require.Error(t, err)
+	assert.Nil(t, server)
+}
+
+func TestConnectionContext_ResolveInstanceName(t *testing.T) {
+	t.Parallel()
+
+	ctx := &connectionContext{instanceName: "console-replica"}
+	assert.Equal(t, "console-replica", ctx.resolveInstanceName())
+
+	ctx.instanceName = ""
+	hostname, err := os.Hostname()
+	require.NoError(t, err)
+	assert.Equal(t, hostname, ctx.resolveInstanceName())
+}
+
+func TestServer_ShutdownReportsOwnershipError(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	mockDevices := mocks.NewMockDeviceManagementFeature(ctrl)
+	ownershipErr := errors.New("database unavailable")
+	mockDevices.EXPECT().ClearInstanceStatus(gomock.Any(), "console-instance").Return(ownershipErr)
+
+	server := &Server{devices: mockDevices, instanceName: "console-instance", log: logger.New("error")}
+	assert.ErrorIs(t, server.Shutdown(), ownershipErr)
+	assert.NoError(t, server.Shutdown())
 }

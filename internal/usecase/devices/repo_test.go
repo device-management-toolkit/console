@@ -1354,3 +1354,53 @@ func TestUpdateWithCredentialsManagesDiscoveredDevice(t *testing.T) {
 		})
 	}
 }
+
+func TestSetConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo, _ := devicesTest(t)
+	repo.EXPECT().SetConnectionInstance(context.Background(), "device-guid-123", "console-1").Return(nil)
+
+	require.NoError(t, useCase.SetConnectionInstance(context.Background(), "DEVICE-GUID-123", "console-1"))
+}
+
+func TestClearConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo, _ := devicesTest(t)
+	repo.EXPECT().ClearConnectionInstance(context.Background(), "device-guid-123", "console-1").Return(nil)
+
+	require.NoError(t, useCase.ClearConnectionInstance(context.Background(), "DEVICE-GUID-123", "console-1"))
+}
+
+func TestClearInstanceStatus(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo, _ := devicesTest(t)
+	repo.EXPECT().ClearInstanceStatus(context.Background(), "console-1").Return(nil)
+
+	require.NoError(t, useCase.ClearInstanceStatus(context.Background(), "console-1"))
+}
+
+func TestConnectionInstanceRepositoryErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("set ownership", func(t *testing.T) {
+		t.Parallel()
+		useCase, repo, _ := devicesTest(t)
+		repo.EXPECT().SetConnectionInstance(gomock.Any(), "device-guid-123", "console-1").Return(devices.ErrDatabase)
+		require.Error(t, useCase.SetConnectionInstance(context.Background(), "DEVICE-GUID-123", "console-1"))
+	})
+	t.Run("clear ownership", func(t *testing.T) {
+		t.Parallel()
+		useCase, repo, _ := devicesTest(t)
+		repo.EXPECT().ClearConnectionInstance(gomock.Any(), "device-guid-123", "console-1").Return(devices.ErrDatabase)
+		require.Error(t, useCase.ClearConnectionInstance(context.Background(), "DEVICE-GUID-123", "console-1"))
+	})
+	t.Run("clear instance", func(t *testing.T) {
+		t.Parallel()
+		useCase, repo, _ := devicesTest(t)
+		repo.EXPECT().ClearInstanceStatus(gomock.Any(), "console-1").Return(devices.ErrDatabase)
+		require.Error(t, useCase.ClearInstanceStatus(context.Background(), "console-1"))
+	})
+}

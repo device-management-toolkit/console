@@ -1577,3 +1577,98 @@ func TestDeviceRepo_GetDeviceStateCounts_Error(t *testing.T) {
 
 	assert.True(t, errors.As(err, &dbErr))
 }
+
+func TestDeviceRepo_SetAndClearConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+	defer dbConn.Close()
+
+	_, err := dbConn.ExecContext(context.Background(),
+		`INSERT INTO devices (guid, hostname, tags, mpsinstance, connectionstatus, mpsusername, tenantid, friendlyname, dnssuffix, deviceinfo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"guid-instance", "host", "", "", false, "mpsuser", "tenant1", "friendly", "dns", "info")
+	require.NoError(t, err)
+
+	mockLog := mocks.NewMockLogger(nil)
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mockLog)
+
+	require.NoError(t, repo.SetConnectionInstance(context.Background(), "guid-instance", "console-1"))
+
+	var (
+		instance  string
+		connected bool
+	)
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid-instance").Scan(&instance, &connected))
+	assert.Equal(t, "console-1", instance)
+	assert.True(t, connected)
+
+	// A stale connection from another instance must not clear this instance.
+	require.NoError(t, repo.ClearConnectionInstance(context.Background(), "guid-instance", "console-2"))
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid-instance").Scan(&instance, &connected))
+	assert.Equal(t, "console-1", instance)
+	assert.True(t, connected)
+
+	require.NoError(t, repo.ClearConnectionInstance(context.Background(), "guid-instance", "console-1"))
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid-instance").Scan(&instance, &connected))
+	assert.Equal(t, "", instance)
+	assert.False(t, connected)
+}
+
+func TestDeviceRepo_SetConnectionInstanceMissingDevice(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+	defer dbConn.Close()
+
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "missing-device", "console-1"))
+}
+
+func TestDeviceRepo_ClearInstanceStatus(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+	defer dbConn.Close()
+
+	_, err := dbConn.ExecContext(context.Background(),
+		`INSERT INTO devices (guid, hostname, tags, mpsinstance, connectionstatus, mpsusername, tenantid, friendlyname, dnssuffix, deviceinfo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"guid-one", "host", "", "console-1", true, "mpsuser", "tenant1", "friendly", "dns", "info")
+	require.NoError(t, err)
+	_, err = dbConn.ExecContext(context.Background(),
+		`INSERT INTO devices (guid, hostname, tags, mpsinstance, connectionstatus, mpsusername, tenantid, friendlyname, dnssuffix, deviceinfo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"guid-two", "host", "", "console-2", true, "mpsuser", "tenant1", "friendly", "dns", "info")
+	require.NoError(t, err)
+
+	mockLog := mocks.NewMockLogger(nil)
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mockLog)
+	require.NoError(t, repo.ClearInstanceStatus(context.Background(), "console-1"))
+
+	var (
+		instance  string
+		connected bool
+	)
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid-one").Scan(&instance, &connected))
+	assert.Equal(t, "", instance)
+	assert.False(t, connected)
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid-two").Scan(&instance, &connected))
+	assert.Equal(t, "console-2", instance)
+	assert.True(t, connected)
+}
+
+func TestDeviceRepo_ConnectionInstanceDatabaseErrors(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+	require.NoError(t, dbConn.Close())
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "guid", "console-1"))
+	require.Error(t, repo.ClearConnectionInstance(context.Background(), "guid", "console-1"))
+	require.Error(t, repo.ClearInstanceStatus(context.Background(), "console-1"))
+}

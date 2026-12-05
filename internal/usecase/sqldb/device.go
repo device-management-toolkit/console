@@ -590,6 +590,85 @@ func (r *DeviceRepo) UpdateConnectionStatus(_ context.Context, guid string, stat
 	return nil
 }
 
+// SetConnectionInstance records this Console instance and connected status for a device.
+func (r *DeviceRepo) SetConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	now := time.Now().Format("2006-01-02 15:04:05")
+	builder := r.Builder.
+		Update("devices").
+		Set("mpsinstance", instanceName).
+		Set("connectionstatus", true).
+		Set("lastconnected", now).
+		Where("guid = ?", guid)
+
+	sqlQuery, args, err := builder.ToSql()
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("SetConnectionInstance", "r.Builder", err)
+	}
+
+	result, err := r.Pool.ExecContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("SetConnectionInstance", "r.Pool.Exec", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("SetConnectionInstance", "result.RowsAffected", err)
+	}
+
+	if rowsAffected == 0 {
+		return ErrDeviceDatabase.Wrap("SetConnectionInstance", "device not found", sql.ErrNoRows)
+	}
+
+	return nil
+}
+
+// ClearConnectionInstance clears a device only when it is still owned by instanceName.
+func (r *DeviceRepo) ClearConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	now := time.Now().Format("2006-01-02 15:04:05")
+	builder := r.Builder.
+		Update("devices").
+		Set("mpsinstance", "").
+		Set("connectionstatus", false).
+		Set("lastdisconnected", now).
+		Where("guid = ?", guid).
+		Where("mpsinstance = ?", instanceName)
+
+	sqlQuery, args, err := builder.ToSql()
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("ClearConnectionInstance", "r.Builder", err)
+	}
+
+	_, err = r.Pool.ExecContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("ClearConnectionInstance", "r.Pool.Exec", err)
+	}
+
+	return nil
+}
+
+// ClearInstanceStatus clears all devices owned by a shutdown Console instance.
+func (r *DeviceRepo) ClearInstanceStatus(ctx context.Context, instanceName string) error {
+	now := time.Now().Format("2006-01-02 15:04:05")
+	builder := r.Builder.
+		Update("devices").
+		Set("mpsinstance", "").
+		Set("connectionstatus", false).
+		Set("lastdisconnected", now).
+		Where("mpsinstance = ?", instanceName)
+
+	sqlQuery, args, err := builder.ToSql()
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("ClearInstanceStatus", "r.Builder", err)
+	}
+
+	_, err = r.Pool.ExecContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("ClearInstanceStatus", "r.Pool.Exec", err)
+	}
+
+	return nil
+}
+
 // UpdateLastSeen updates the lastseen timestamp for a device.
 func (r *DeviceRepo) UpdateLastSeen(_ context.Context, guid string) error {
 	now := time.Now().Format("2006-01-02 15:04:05")
