@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/drivertest"
@@ -37,9 +38,15 @@ import (
 func newMockedDB(t *testing.T) (*mongo.Database, *drivertest.MockDeployment) {
 	t.Helper()
 
+	return newMockedDBWithMonitor(t, nil)
+}
+
+func newMockedDBWithMonitor(t *testing.T, monitor *event.CommandMonitor) (*mongo.Database, *drivertest.MockDeployment) {
+	t.Helper()
+
 	md := drivertest.NewMockDeployment()
 
-	opts := options.Client()
+	opts := options.Client().SetMonitor(monitor)
 	require.NoError(t, xoptions.SetInternalClientOptions(opts, "deployment", md))
 
 	client, err := mongo.Connect(opts)

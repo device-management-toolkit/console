@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -45,4 +46,17 @@ func TestBuildRepos_EmptyURL(t *testing.T) {
 				"provider %q: want errDBURLRequired in chain, got %v", provider, err)
 		})
 	}
+}
+
+func TestBuildMongoRepos_RejectsNegativeMigrationTimeout(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{}
+	cfg.Provider = ProviderMongo
+	cfg.DB.URL = "mongodb://localhost:27017"
+	cfg.MongoMigrationTimeout = -time.Second
+
+	repos, err := buildRepos(cfg, logger.New("error"))
+	require.ErrorIs(t, err, errMongoMigrationTimeout)
+	require.Nil(t, repos)
 }

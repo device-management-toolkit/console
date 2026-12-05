@@ -6,12 +6,14 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/Masterminds/squirrel"
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres" // postgres driver
 	dbdbdb "github.com/golang-migrate/migrate/v4/database/sqlite"
@@ -21,6 +23,7 @@ import (
 	_ "modernc.org/sqlite" // sqlite3 driver
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/usecase/sqldb"
 	"github.com/device-management-toolkit/console/pkg/db"
 )
 
@@ -51,12 +54,14 @@ func Init(cfg *config.Config) error {
 		log.Printf("migrate: environment variable not declared: DB_URL -- using embedded database")
 	}
 
-	migrationsSource, err := iofs.New(content, "migrations")
+	postgres := strings.HasPrefix(databaseURL, db.PostgresPrefix)
+
+	migrationsSource, err := sqlMigrations(postgres)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	if strings.HasPrefix(databaseURL, db.PostgresPrefix) {
+	if postgres {
 		err := setupHostedDB(migrationsSource, databaseURL)
 		if err != nil {
 			return err
@@ -70,6 +75,45 @@ func Init(cfg *config.Config) error {
 	}
 
 	return nil
+}
+
+const deviceInventoryMigrationVersion = 20261127000000
+
+func sqlMigrations(postgres bool) (source.Driver, error) {
+	driver, err := iofs.New(content, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("open SQL migrations: %w", err)
+	}
+
+	if postgres {
+		return postgresMigrationSource{driver}, nil
+	}
+
+	return driver, nil
+}
+
+type postgresMigrationSource struct {
+	source.Driver
+}
+
+// ReadUp adds the PostgreSQL collation to the marked sort keys. SQLite uses
+// its default binary collation when those markers remain SQL comments.
+func (p postgresMigrationSource) ReadUp(version uint) (io.ReadCloser, string, error) {
+	reader, name, err := p.Driver.ReadUp(version)
+	if err != nil || version != deviceInventoryMigrationVersion {
+		return reader, name, err
+	}
+
+	defer reader.Close()
+
+	script, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, "", fmt.Errorf("read device inventory migration: %w", err)
+	}
+
+	migrationSQL := strings.ReplaceAll(string(script), "/* inventory sort collation */", `COLLATE "C"`)
+
+	return io.NopCloser(strings.NewReader(migrationSQL)), name, nil
 }
 
 func setupLocalDB(migrationsSource source.Driver) error {
@@ -123,7 +167,7 @@ func setupLocalDB(migrationsSource source.Driver) error {
 
 	defer m.Close()
 
-	return nil
+	return backfillSQLInventory(sqlDB)
 }
 
 func setupHostedDB(migrationsSource source.Driver, databaseURL string) error {
@@ -166,11 +210,24 @@ func setupHostedDB(migrationsSource source.Driver, databaseURL string) error {
 
 	if errors.Is(err, migrate.ErrNoChange) {
 		log.Printf("Migrate: no change")
-
-		return nil
+	} else {
+		log.Printf("Migrate: up success")
 	}
 
-	log.Printf("Migrate: up success")
+	pool, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		return fmt.Errorf("open PostgreSQL inventory backfill connection: %w", err)
+	}
+	defer pool.Close()
+
+	return backfillSQLInventory(pool)
+}
+
+func backfillSQLInventory(pool *sql.DB) error {
+	database := &db.SQL{Pool: pool, Builder: squirrel.StatementBuilder.PlaceholderFormat(squirrel.Dollar)}
+	if err := sqldb.NewDeviceRepo(database, nil).BackfillDeviceInventory(context.Background()); err != nil {
+		return fmt.Errorf("backfill device inventory: %w", err)
+	}
 
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -33,9 +34,8 @@ const (
 	CollectionProfileWiFiConfigs = "profiles_wirelessconfigs"
 )
 
-// Connect dials Mongo, pings, and creates the unique indexes that stand in
-// for the SQL UNIQUE constraints. Caller disconnects the returned client.
-func Connect(ctx context.Context, uri string, log logger.Interface) (*mongo.Client, *mongo.Database, error) {
+// Connect opens the client and verifies connectivity. The caller owns the client.
+func Connect(ctx context.Context, uri string) (*mongo.Client, *mongo.Database, error) {
 	if uri == "" {
 		return nil, nil, fmt.Errorf("mongo.Connect: %w", errEmptyConnectionURI)
 	}
@@ -46,28 +46,43 @@ func Connect(ctx context.Context, uri string, log logger.Interface) (*mongo.Clie
 	}
 
 	if err := client.Ping(ctx, nil); err != nil {
-		_ = client.Disconnect(ctx)
+		_ = Disconnect(client)
 
 		return nil, nil, fmt.Errorf("mongo.Connect: ping: %w", err)
 	}
 
-	db := client.Database(DatabaseName)
+	database := client.Database(DatabaseName)
 
+	return client, database, nil
+}
+
+// Disconnect bounds client cleanup independently of any previous operation.
+func Disconnect(client *mongo.Client) error {
+	const timeout = 5 * time.Second
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	return client.Disconnect(ctx)
+}
+
+// Initialize creates indexes and applies data migrations using the caller's budget.
+func Initialize(ctx context.Context, db *mongo.Database, log logger.Interface) error {
 	if err := ensureIndexes(ctx, db, log); err != nil {
-		_ = client.Disconnect(ctx)
-
-		return nil, nil, fmt.Errorf("mongo.Connect: ensureIndexes: %w", err)
+		return fmt.Errorf("ensure indexes: %w", err)
 	}
 
 	if err := MigrateDiscoveredActivatedToManaged(ctx, db, log); err != nil {
-		_ = client.Disconnect(ctx)
+		return err
+	}
 
-		return nil, nil, fmt.Errorf("mongo.Connect: %w", err)
+	if err := migrateDeviceInventory(ctx, db); err != nil {
+		return err
 	}
 
 	log.Info("mongo connected: db=%s", DatabaseName)
 
-	return client, db, nil
+	return nil
 }
 
 // ensureIndexes creates the unique indexes the SQL schema relies on.
