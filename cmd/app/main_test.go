@@ -670,3 +670,17 @@ func TestPrepareSetupListener(t *testing.T) {
 	require.True(t, addr.IP.IsLoopback(), "setup listener must bind to loopback only")
 	require.Equal(t, "https://localhost:"+strconv.Itoa(addr.Port), cfg.SetupAPIBase)
 }
+
+func TestCIRASecretStoreError(t *testing.T) {
+	t.Parallel()
+
+	initErr := errors.New("invalid secret store address")
+	enabled := &config.Config{App: config.App{DisableCIRA: false}}
+
+	require.ErrorIs(t, ciraSecretStoreError(enabled, initErr), initErr, "a configured store that fails to initialize stops CIRA")
+
+	assert.NoError(t, ciraSecretStoreError(enabled, nil))
+	assert.NoError(t, ciraSecretStoreError(enabled, ErrSecretStoreAddressNotConfigured), "no store configured is allowed")
+	assert.NoError(t, ciraSecretStoreError(enabled, ErrSecretStoreTokenNotConfigured), "no token configured is allowed")
+	assert.NoError(t, ciraSecretStoreError(&config.Config{App: config.App{DisableCIRA: true}}, initErr), "CIRA off needs no store")
+}
