@@ -89,9 +89,10 @@ func TestRoot_FirstStartGeneratesAndStoresTheRoot(t *testing.T) { //nolint:paral
 	require.NoError(t, err)
 
 	assert.True(t, cert.IsCA)
-	assert.Equal(t, []string{"certs/root"}, store.sets)
+	assert.Equal(t, []string{"certs/root", "certs/initialized"}, store.sets)
 	assert.FileExists(t, RootCertPath)
 	assert.FileExists(t, RootKeyPath)
+	assert.FileExists(t, initializedMarkerPath)
 	assert.Equal(t, cert.Raw, store.stored(t, "root").Raw)
 }
 
@@ -107,7 +108,8 @@ func TestRoot_StoredRootIsReusedNeverRegenerated(t *testing.T) { //nolint:parall
 
 	assert.Equal(t, root.Cert.Raw, cert.Raw)
 	assert.True(t, root.Key.Equal(key))
-	assert.Empty(t, store.sets)
+	assert.Equal(t, []string{"certs/initialized"}, store.sets, "only the marker is added to an existing install")
+	assert.FileExists(t, initializedMarkerPath)
 	assert.NoFileExists(t, RootCertPath)
 }
 
@@ -251,7 +253,7 @@ func TestRoot_SecretAbsentAdoptsLocalFiles(t *testing.T) { //nolint:paralleltest
 		cert, _, err := LoadOrGenerateRootCertificateWithVault(store, false, testCN, "US", "Org", true)
 		require.NoError(t, err)
 		assert.Equal(t, root.Cert.Raw, cert.Raw)
-		assert.Equal(t, []string{"certs/root"}, store.sets)
+		assert.Equal(t, []string{"certs/root", "certs/initialized"}, store.sets)
 	})
 
 	t.Run("corrupt files stop startup", func(t *testing.T) { //nolint:paralleltest // uses os.Chdir
@@ -315,6 +317,67 @@ func TestRoot_MissingRootWithAStoredLeafIsNotAFirstStart(t *testing.T) { //nolin
 		require.ErrorIs(t, err, errRootMissing)
 		assert.NoFileExists(t, RootCertPath)
 	})
+}
+
+func TestRoot_MissingRootWithTheMarkerIsNotAFirstStart(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	// The only leaf on record belongs to an earlier common name, so the leaf check alone cannot see it.
+	leaf, key := testLeaf(t, 2048)
+
+	t.Run("marker in the secret store", func(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+		defer setupConfigDir(t)()
+
+		store := newFakeStore()
+		store.put("webserver-10.0.0.1", leaf, key)
+		store.objects["certs/"+initializedStoreName] = map[string]string{"root_created": "true"}
+
+		_, _, err := LoadOrGenerateRootCertificateWithVault(store, false, testCN, "US", "Org", true)
+
+		require.ErrorIs(t, err, ErrStoredCertificateUnusable)
+		require.ErrorIs(t, err, errRootMissing)
+		assert.Empty(t, store.sets, "no new root is stored")
+		assert.NoFileExists(t, RootCertPath)
+	})
+
+	t.Run("marker in a local file", func(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+		defer setupConfigDir(t)()
+
+		require.NoError(t, os.WriteFile(initializedMarkerPath, []byte("root created\n"), 0o600))
+
+		_, _, err := LoadOrGenerateRootCertificateWithVault(nil, false, testCN, "US", "Org", true)
+
+		require.ErrorIs(t, err, errRootMissing)
+		assert.NoFileExists(t, RootCertPath)
+	})
+}
+
+func TestRoot_MarkerReadFailureStopsAFirstStart(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	store := newFakeStore()
+	store.getErrs = map[string]error{
+		"certs/" + initializedStoreName: fmt.Errorf("%w at secret/data/console/certs/initialized", secrets.ErrUnexpectedDataFormat),
+	}
+
+	_, _, err := LoadOrGenerateRootCertificateWithVault(store, false, testCN, "US", "Org", true)
+
+	require.ErrorIs(t, err, ErrStoredCertificateUnusable)
+	assert.Empty(t, store.sets)
+	assert.NoFileExists(t, RootCertPath, "no root is generated")
+}
+
+func TestRoot_MarkerWriteFailureIsAWarningOnly(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	store := newFakeStore()
+	store.setErr = errors.New("vault is read-only")
+	logs := captureLog(t)
+
+	cert, _, err := LoadOrGenerateRootCertificateWithVault(store, false, testCN, "US", "Org", true)
+	require.NoError(t, err)
+
+	assert.True(t, cert.IsCA)
+	assert.Contains(t, logs.String(), "Failed to store the CIRA initialization marker in the secret store")
+	assert.FileExists(t, initializedMarkerPath)
 }
 
 func TestRoot_UnusableStoredLeafStopsAFirstStart(t *testing.T) { //nolint:paralleltest // uses os.Chdir

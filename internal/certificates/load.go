@@ -21,7 +21,7 @@ const (
 
 var (
 	errIncompleteFiles = errors.New("only one of the certificate and key files exists")
-	errRootMissing     = errors.New("no root is stored, but a CIRA server certificate is, so this is not a first start")
+	errRootMissing     = errors.New("no root is stored, but this installation already created one, so this is not a first start")
 	errKeyMismatch     = errors.New("the private key does not belong to the certificate")
 )
 
@@ -169,8 +169,9 @@ func syncToStore(store security.Storager, sc storedCert, cert *x509.Certificate,
 
 // LoadOrGenerateRootCertificateWithVault loads the stored CIRA root certificate, or generates one on a first start.
 // Every provisioned device trusts the root, so it is never replaced: if a stored root exists but cannot be read or
-// parsed, it returns an error instead of generating a new one. A stored CIRA server certificate for commonName with
-// no root means the root was lost, not that this is a first start, so it also returns an error.
+// parsed, it returns an error instead of generating a new one. A root is generated only on a real first start: if the
+// initialization marker or a CIRA server certificate for commonName is stored, the root is missing, not new. The
+// marker does not depend on commonName, which changes with the host IP.
 // The pair is stored at {basePath}/certs/root and in the local config directory.
 func LoadOrGenerateRootCertificateWithVault(store security.Storager, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
 	sc := rootStoredCert()
@@ -181,7 +182,19 @@ func LoadOrGenerateRootCertificateWithVault(store security.Storager, addThumbPri
 	}
 
 	if source != sourceNone {
+		// Installs from before the marker existed gain it here.
+		recordInitialized(store)
+
 		return cert, key, nil
+	}
+
+	initialized, err := installInitialized(store)
+	if err != nil {
+		return nil, nil, sc.unusable(err)
+	}
+
+	if initialized {
+		return nil, nil, sc.unusable(errRootMissing)
 	}
 
 	// The root and the leaf are created together. A leaf without a root means the root was lost (e.g. permanently
@@ -195,7 +208,14 @@ func LoadOrGenerateRootCertificateWithVault(store security.Storager, addThumbPri
 		return nil, nil, sc.unusable(errRootMissing)
 	}
 
-	return generateAndStoreRootCert(store, rootCertName, addThumbPrintToName, commonName, country, organization, strong)
+	cert, key, err = generateAndStoreRootCert(store, rootCertName, addThumbPrintToName, commonName, country, organization, strong)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	recordInitialized(store)
+
+	return cert, key, nil
 }
 
 // LoadOrGenerateWebServerCertificateWithVault loads the stored CIRA server (leaf) certificate, or issues one under
