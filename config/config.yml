@@ -4,6 +4,10 @@ app:
   version: DEVELOPMENT
   encryption_key: ""
   allow_insecure_ciphers: false
+  # CIRA server certificate: RSA size (2048, 3072 or 4096; anything else falls back to 3072) and whether a
+  # stored certificate of a different size is reissued at startup under the existing root.
+  mps_cert_key_size: 3072
+  mps_cert_reissue_enabled: false
 http:
   host: localhost
   port: "8181"
