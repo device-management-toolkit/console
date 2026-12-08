@@ -52,6 +52,9 @@ type (
 		// false when no deleted device matches.
 		Restore(ctx context.Context, d *entity.Device) (bool, error)
 		Update(ctx context.Context, d *entity.Device) (bool, error)
+		// ChangeGUID moves a record from oldGUID to newGUID. It returns false when
+		// no record matches oldGUID.
+		ChangeGUID(ctx context.Context, oldGUID, newGUID, tenantID string) (bool, error)
 		Insert(ctx context.Context, d *entity.Device) (string, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]entity.Device, error)
 		// GetActivated returns every managed device: anything not left in Discovered,
@@ -77,6 +80,9 @@ type (
 		Delete(ctx context.Context, guid, tenantID string) error
 		Update(ctx context.Context, d *dto.Device, fields map[string]bool) (*dto.Device, error)
 		Insert(ctx context.Context, d *dto.Device) (*dto.Device, error)
+		// ResolveGUID retries the AMT UUID lookup for a device saved under a
+		// placeholder guid and returns the device as it stands afterwards.
+		ResolveGUID(ctx context.Context, guid, tenantID string) (*dto.Device, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]dto.Device, error)
 		// GetActivated returns every managed device: anything not left in Discovered,
 		// including legacy rows with no discovery information.

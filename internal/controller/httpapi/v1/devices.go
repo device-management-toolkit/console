@@ -50,6 +50,7 @@ func NewDeviceRoutes(handler *gin.RouterGroup, t devices.Feature, l logger.Inter
 		h.GET(":guid", r.getByID)
 		h.GET("tags", r.getTags)
 		h.POST("", r.insert)
+		h.POST("resolve/:guid", r.resolveGUID)
 		h.PATCH("", r.update)
 		h.DELETE(":guid", r.delete)
 	}
@@ -532,4 +533,21 @@ func (dr *deviceRoutes) deleteDeviceCertificate(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, item)
+}
+
+// resolveGUID retries the AMT UUID lookup for a device that was added under a
+// placeholder guid and returns the device as it stands afterwards.
+func (dr *deviceRoutes) resolveGUID(c *gin.Context) {
+	guid := c.Param("guid")
+	tenantID := middleware.TenantID(c)
+
+	device, err := dr.t.ResolveGUID(c.Request.Context(), guid, tenantID)
+	if err != nil {
+		dr.l.Error(err, "http - devices - v1 - resolveGUID")
+		ErrorResponse(c, err)
+
+		return
+	}
+
+	c.JSON(http.StatusOK, device)
 }

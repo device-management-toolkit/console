@@ -591,3 +591,32 @@ func (r *DeviceRepo) SoftDelete(ctx context.Context, guid, tenantID string) (boo
 
 	return res.MatchedCount > 0, nil
 }
+
+// ChangeGUID moves a live device document from oldGUID to newGUID in one
+// update. It returns false when no live document matches oldGUID, which
+// includes one deleted since the caller read it, and errDeviceNotUnique when
+// another document already uses newGUID.
+func (r *DeviceRepo) ChangeGUID(ctx context.Context, oldGUID, newGUID, tenantID string) (bool, error) {
+	if !identifierRegex.MatchString(oldGUID) || !identifierRegex.MatchString(newGUID) {
+		return false, nil
+	}
+
+	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
+		return false, nil
+	}
+
+	res, err := r.col.UpdateOne(
+		ctx,
+		liveFilter(bson.M{fieldGUID: oldGUID, fieldTenantID: tenantID}),
+		bson.M{opSet: bson.M{fieldGUID: newGUID}},
+	)
+	if err != nil {
+		if isDuplicateKey(err) {
+			return false, errDeviceNotUnique.Wrap(err.Error())
+		}
+
+		return false, errDeviceDatabase.Wrap("ChangeGUID", "UpdateOne", err)
+	}
+
+	return res.MatchedCount > 0, nil
+}
