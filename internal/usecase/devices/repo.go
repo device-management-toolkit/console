@@ -285,12 +285,25 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]
 			return nil, err
 		}
 
+		storedConnectionType := existing.ConnectionType
+
 		mergeDeviceFields(existing, d, fields)
 		d = existing
+
+		// A PATCH that omits connectionType, or sends it empty, keeps the stored
+		// value. Only a row that has none (a legacy row, or a discovered device
+		// that is now being managed) gets one derived below.
+		if strings.TrimSpace(d.ConnectionType) == "" {
+			d.ConnectionType = storedConnectionType
+		}
 	}
 
 	d1, err := uc.dtoToEntity(d)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := resolveConnectionType(d1); err != nil {
 		return nil, err
 	}
 
@@ -332,6 +345,10 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, erro
 		d1.GUID = uuid.New().String()
 	}
 
+	if err := resolveConnectionType(d1); err != nil {
+		return nil, err
+	}
+
 	// Server-managed: client values ignored. Nanosecond UTC keeps createddate
 	// sortable and collision-free within a second.
 	d1.ID = uuid.New().String()
@@ -359,4 +376,32 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, erro
 	}
 
 	return d2, nil
+}
+
+// resolveConnectionType canonicalizes a client-supplied connectionType, or
+// derives it when absent: a device provisioned with an MPS username reaches
+// Console over CIRA, anything else is managed directly. A discovered device
+// without an MPS username keeps none: Console does not yet know how it will
+// be reached, so Direct would be a guess. Values other than CIRA or Direct
+// (case-insensitive) are rejected.
+func resolveConnectionType(d *entity.Device) error {
+	switch strings.ToLower(strings.TrimSpace(d.ConnectionType)) {
+	case "":
+		switch {
+		case d.MPSUsername != "":
+			d.ConnectionType = entity.ConnectionTypeCIRA
+		case d.Discovered != nil && *d.Discovered:
+			d.ConnectionType = ""
+		default:
+			d.ConnectionType = entity.ConnectionTypeDirect
+		}
+	case "cira":
+		d.ConnectionType = entity.ConnectionTypeCIRA
+	case "direct":
+		d.ConnectionType = entity.ConnectionTypeDirect
+	default:
+		return ValidationError{}.Wrap("resolveConnectionType", "connectionType", "connectionType must be CIRA or Direct")
+	}
+
+	return nil
 }

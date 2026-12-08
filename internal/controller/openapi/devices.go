@@ -8,6 +8,7 @@ import (
 	"github.com/go-fuego/fuego"
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 )
 
@@ -176,7 +177,10 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("Create Device"),
 		fuego.OptionDescription("Create a new device. If useTLS is omitted, it defaults to true. "+
-			"id, createdDate, and lastUpdated are server-generated and read-only."),
+			"id, createdDate, and lastUpdated are server-generated and read-only. "+
+			"connectionType is CIRA or Direct; when omitted or empty it is derived from the MPS credentials "+
+			"(CIRA when mpsusername is set, otherwise Direct). A discovered device without mpsusername has none "+
+			"until it is managed. productType is optional client-supplied metadata."),
 		fuego.OptionDefaultStatusCode(http.StatusCreated),
 		protectedRouteOptions(),
 	)
@@ -186,7 +190,9 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("Update Device"),
 		fuego.OptionDescription("Update an existing device. id and createdDate are immutable; lastUpdated is refreshed by the "+
-			"server on every edit. A request that names no editable field changes nothing and leaves lastUpdated as is.\n\n"+
+			"server on every edit. A request that names no editable field changes nothing and leaves lastUpdated as is. "+
+			"connectionType is CIRA or Direct; a PATCH that omits it or sends it empty keeps the stored "+
+			"value, and a device that has none gets one derived from its MPS credentials. productType is optional client-supplied metadata.\n\n"+
 			"Supplying a password for a discovered device moves it to managed."),
 		protectedRouteOptions(),
 	)
@@ -248,6 +254,8 @@ func (f *FuegoAdapter) getDevices(_ fuego.ContextNoBody) (dto.DeviceCountRespons
 			ID:               exampleDeviceID,
 			CreatedDate:      exampleCreatedDate,
 			LastUpdated:      exampleLastUpdated,
+			ConnectionType:   entity.ConnectionTypeCIRA,
+			ProductType:      "vPro",
 		},
 		{
 			GUID:             "example-guid-2",
@@ -259,6 +267,8 @@ func (f *FuegoAdapter) getDevices(_ fuego.ContextNoBody) (dto.DeviceCountRespons
 			ID:               "7a1d4c0e-3b7f-4e1a-9c2d-0f6b8e5a2c11",
 			CreatedDate:      exampleCreatedDate,
 			LastUpdated:      exampleLastUpdated,
+			ConnectionType:   entity.ConnectionTypeDirect,
+			ProductType:      "ISM",
 		},
 	}
 
@@ -408,6 +418,8 @@ func (f *FuegoAdapter) getDeviceByID(_ fuego.ContextNoBody) (dto.Device, error) 
 		ID:               exampleDeviceID,
 		CreatedDate:      exampleCreatedDate,
 		LastUpdated:      exampleLastUpdated,
+		ConnectionType:   entity.ConnectionTypeCIRA,
+		ProductType:      "vPro",
 	}, nil
 }
 
