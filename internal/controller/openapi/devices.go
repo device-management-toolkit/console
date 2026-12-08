@@ -180,7 +180,9 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 			"id, createdDate, and lastUpdated are server-generated and read-only. "+
 			"connectionType is CIRA or Direct; when omitted or empty it is derived from the MPS credentials "+
 			"(CIRA when mpsusername is set, otherwise Direct). A discovered device without mpsusername has none "+
-			"until it is managed. productType is optional client-supplied metadata."),
+			"until it is managed. productType is optional client-supplied metadata. "+
+			"When guid is omitted, Console connects to the device with the supplied hostname and AMT credentials, "+
+			"reads the AMT UUID, and uses it as the guid; the request fails with 400 if the device cannot be reached."),
 		fuego.OptionDefaultStatusCode(http.StatusCreated),
 		protectedRouteOptions(),
 	)
