@@ -123,7 +123,7 @@ func leafPaths() (certPath, keyPath string) {
 	return "config/" + testCN + "_cert.pem", "config/" + testCN + "_key.pem"
 }
 
-// loadLeaf loads or issues the CIRA server certificate for testCN under root.
-func loadLeaf(store security.Storager, root CertAndKeyType) (*x509.Certificate, *rsa.PrivateKey, error) {
-	return LoadOrGenerateWebServerCertificateWithVault(store, root, false, testCN, "US", "Org", false)
+// loadLeaf loads or issues the CIRA server certificate for testCN under root, at the given size.
+func loadLeaf(store security.Storager, root CertAndKeyType, reissue bool, size int) (*x509.Certificate, *rsa.PrivateKey, error) {
+	return LoadOrGenerateWebServerCertificateWithVault(store, root, false, testCN, "US", "Org", LeafOptions{KeySize: size, ReissueEnabled: reissue})
 }

@@ -1,14 +1,20 @@
 package certificates
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"maps"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,6 +94,8 @@ func TestRoot_FirstStartGeneratesAndStoresTheRoot(t *testing.T) { //nolint:paral
 	cert, _, err := LoadOrGenerateRootCertificateWithVault(store, false, testCN, "US", "Org", true)
 	require.NoError(t, err)
 
+	assert.Equal(t, 3072, KeySize(cert), "the root size is fixed")
+	assert.Equal(t, x509.SHA384WithRSA, cert.SignatureAlgorithm)
 	assert.True(t, cert.IsCA)
 	assert.Equal(t, []string{"certs/root"}, store.sets)
 	assert.FileExists(t, RootCertPath)
@@ -338,9 +346,11 @@ func TestLeaf_FirstStartIssuesAndStoresTheLeaf(t *testing.T) { //nolint:parallel
 	root := testRoot(t)
 	store := newFakeStore()
 
-	cert, _, err := loadLeaf(store, root)
+	cert, _, err := loadLeaf(store, root, false, 2048)
 	require.NoError(t, err)
 
+	assert.Equal(t, 2048, KeySize(cert), "issued at the configured size")
+	assert.Equal(t, x509.SHA384WithRSA, cert.SignatureAlgorithm)
 	require.NoError(t, cert.CheckSignatureFrom(root.Cert))
 	assert.Equal(t, []string{"certs/webserver-" + testCN}, store.sets)
 
@@ -357,7 +367,7 @@ func TestLeaf_StoredLeafIsServedAndWrittenToDisk(t *testing.T) { //nolint:parall
 	store := newFakeStore()
 	store.put("webserver-"+testCN, stored, key)
 
-	cert, _, err := loadLeaf(store, root)
+	cert, _, err := loadLeaf(store, root, false, 2048)
 	require.NoError(t, err)
 
 	assert.Equal(t, stored.Raw, cert.Raw)
@@ -394,7 +404,7 @@ func TestLeaf_UnusableStoredLeafStopsStartup(t *testing.T) { //nolint:parallelte
 			store := newFakeStore()
 			tc.setup(store)
 
-			_, _, err := loadLeaf(store, root)
+			_, _, err := loadLeaf(store, root, false, 2048)
 
 			require.ErrorIs(t, err, ErrStoredCertificateUnusable)
 			assert.Empty(t, store.sets)
@@ -412,7 +422,7 @@ func TestLeaf_CorruptLocalFilesStopStartup(t *testing.T) { //nolint:paralleltest
 	require.NoError(t, os.WriteFile(certPath, []byte("garbage"), 0o600))
 	require.NoError(t, os.WriteFile(keyPath, []byte("garbage"), 0o600))
 
-	_, _, err := loadLeaf(nil, testRoot(t))
+	_, _, err := loadLeaf(nil, testRoot(t), false, 2048)
 	require.ErrorIs(t, err, ErrStoredCertificateUnusable)
 
 	content, readErr := os.ReadFile(certPath)
@@ -431,7 +441,7 @@ func TestLeaf_KeyNotMatchingCertificateStopsStartup(t *testing.T) { //nolint:par
 		store := newFakeStore()
 		store.put("webserver-"+testCN, stored, otherKey)
 
-		_, _, err := loadLeaf(store, root)
+		_, _, err := loadLeaf(store, root, false, 2048)
 
 		require.ErrorIs(t, err, ErrStoredCertificateUnusable)
 		require.ErrorIs(t, err, errKeyMismatch)
@@ -452,7 +462,7 @@ func TestLeaf_KeyNotMatchingCertificateStopsStartup(t *testing.T) { //nolint:par
 
 		store := newFakeStore()
 
-		_, _, err := loadLeaf(store, root)
+		_, _, err := loadLeaf(store, root, false, 2048)
 
 		require.ErrorIs(t, err, errKeyMismatch)
 		assert.Empty(t, store.sets, "a mismatched pair must not be synced to the secret store")
@@ -474,7 +484,7 @@ func TestLeaf_FromTheStoreFailsWhenTheLocalFilesCannotBeWritten(t *testing.T) { 
 	certPath, _ := leafPaths()
 	require.NoError(t, os.MkdirAll(filepath.Join(certPath, "x"), 0o700))
 
-	_, _, err := loadLeaf(store, testRoot(t))
+	_, _, err := loadLeaf(store, testRoot(t), false, 2048)
 
 	require.ErrorContains(t, err, "write web server certificate files")
 }
@@ -505,9 +515,281 @@ func TestStoreWriteFailuresAreWarningsOnly(t *testing.T) { //nolint:paralleltest
 		store.setErr = errors.New("vault is read-only")
 		logs := captureLog(t)
 
-		_, _, err := loadLeaf(store, root)
+		_, _, err := loadLeaf(store, root, false, 2048)
 		require.NoError(t, err)
 
 		assert.Contains(t, logs.String(), "Failed to store web server certificate in Vault")
 	})
+}
+
+// --- key size and reissue ---
+
+func TestKeySize(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, 0, KeySize(nil))
+	assert.Equal(t, 0, KeySize(&x509.Certificate{}))
+
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	assert.Equal(t, 0, KeySize(&x509.Certificate{PublicKey: &ecKey.PublicKey}))
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	assert.Equal(t, 2048, KeySize(&x509.Certificate{PublicKey: &rsaKey.PublicKey}))
+}
+
+func TestIssueWebServerCertificate_SizesAndSignature(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+
+	for _, size := range []int{2048, 3072} {
+		cert, _, err := IssueWebServerCertificate(root, false, testCN, "US", "Org", size)
+		require.NoError(t, err)
+
+		assert.Equal(t, size, KeySize(cert))
+		assert.Equal(t, x509.SHA384WithRSA, cert.SignatureAlgorithm)
+		require.NoError(t, cert.CheckSignatureFrom(root.Cert))
+	}
+}
+
+func TestIssueWebServerCertificate_UnsupportedSize(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	for _, size := range []int{0, 1024, 2049, 8192} {
+		_, _, err := IssueWebServerCertificate(testRoot(t), false, testCN, "US", "Org", size)
+		require.ErrorIs(t, err, ErrUnsupportedKeySize)
+	}
+}
+
+func TestLeaf_ReissueDisabledServesStoredLeafAndWarns(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	stored, key := testLeaf(t, 2048)
+	store := newFakeStore()
+	store.put("webserver-"+testCN, stored, key)
+
+	logs := captureLog(t)
+
+	cert, _, err := loadLeaf(store, root, false, 3072)
+	require.NoError(t, err)
+
+	assert.Equal(t, stored.Raw, cert.Raw)
+	assert.Empty(t, store.sets)
+	assert.Contains(t, logs.String(), "is 2048-bit but app.mps_cert_key_size is 3072-bit")
+	assert.Contains(t, logs.String(), "not reissued")
+
+	// The CIRA server reads the leaf from disk.
+	certPath, keyPath := leafPaths()
+	assert.FileExists(t, certPath)
+	assert.FileExists(t, keyPath)
+}
+
+func TestLeaf_MatchingSizeIsServedWithoutWarningOrReissue(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	stored, key := testLeaf(t, 2048)
+	store := newFakeStore()
+	store.put("webserver-"+testCN, stored, key)
+
+	logs := captureLog(t)
+
+	for _, reissue := range []bool{false, true} {
+		cert, _, err := loadLeaf(store, root, reissue, 2048)
+		require.NoError(t, err)
+		assert.Equal(t, stored.Raw, cert.Raw)
+	}
+
+	assert.Empty(t, store.sets)
+	assert.NotContains(t, logs.String(), "Warning")
+	assert.NotContains(t, logs.String(), "Reissuing")
+}
+
+func TestLeaf_ReissueEnabledReplacesOnlyTheLeaf(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	tests := []struct{ from, to int }{
+		{2048, 3072}, // up, for AMT 22
+		{3072, 2048}, // and back down, for AMT generations that refuse 3072 or larger
+	}
+
+	for _, tc := range tests { //nolint:paralleltest // uses os.Chdir
+		t.Run(fmt.Sprintf("%d to %d", tc.from, tc.to), func(t *testing.T) {
+			defer setupConfigDir(t)()
+
+			root := testRoot(t)
+			stored, key := testLeaf(t, tc.from)
+			store := newFakeStore()
+			store.put("root", root.Cert, root.Key)
+			store.put("webserver-"+testCN, stored, key)
+
+			logs := captureLog(t)
+
+			cert, _, err := loadLeaf(store, root, true, tc.to)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.to, KeySize(cert))
+			assert.NotEqual(t, stored.Raw, cert.Raw)
+			assert.Equal(t, x509.SHA384WithRSA, cert.SignatureAlgorithm)
+			assert.Contains(t, logs.String(), fmt.Sprintf("%d-bit -> %d-bit", tc.from, tc.to))
+
+			// Same root: the new leaf verifies under it and the stored root is not rewritten.
+			require.NoError(t, cert.CheckSignatureFrom(root.Cert))
+			assert.Equal(t, []string{"certs/webserver-" + testCN}, store.sets)
+			assert.Equal(t, root.Cert.Raw, store.stored(t, "root").Raw)
+			assert.Equal(t, cert.Raw, store.stored(t, "webserver-"+testCN).Raw)
+
+			// The CIRA server reads the leaf from disk, so the files carry the new one.
+			certPath, keyPath := leafPaths()
+			onDisk, _, loadErr := LoadCertificateFromFile(certPath, keyPath)
+			require.NoError(t, loadErr)
+			assert.Equal(t, cert.Raw, onDisk.Raw)
+		})
+	}
+}
+
+func TestLeaf_ReissueToLargest(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	stored, key := testLeaf(t, 2048)
+	store := newFakeStore()
+	store.put("webserver-"+testCN, stored, key)
+
+	cert, _, err := loadLeaf(store, root, true, 4096)
+	require.NoError(t, err)
+
+	assert.Equal(t, 4096, KeySize(cert))
+	require.NoError(t, cert.CheckSignatureFrom(root.Cert))
+}
+
+func TestLeaf_ReissueFromLocalFilesOnly(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	stored, key := testLeaf(t, 2048)
+	certPath, keyPath := leafPaths()
+	writeFiles(t, certPath, keyPath, stored, key)
+
+	cert, _, err := loadLeaf(nil, root, true, 3072)
+	require.NoError(t, err)
+
+	assert.Equal(t, 3072, KeySize(cert))
+
+	onDisk, _, loadErr := LoadCertificateFromFile(certPath, keyPath)
+	require.NoError(t, loadErr)
+	assert.Equal(t, cert.Raw, onDisk.Raw)
+}
+
+func TestLeaf_ReissueNeedsTheMatchingRootKey(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	stored, key := testLeaf(t, 2048)
+	store := newFakeStore()
+	store.put("webserver-"+testCN, stored, key)
+
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	_, _, err = loadLeaf(store, CertAndKeyType{Cert: root.Cert, Key: otherKey}, true, 3072)
+
+	require.ErrorIs(t, err, ErrRootKeyMismatch)
+	assert.Empty(t, store.sets)
+}
+
+// After a partial restore the loaded root pair is self-consistent but did not issue the stored leaf.
+func TestLeaf_ReissueNeedsTheRootThatIssuedTheStoredLeaf(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	stored, key := testLeaf(t, 2048)
+
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(3),
+		Subject:               pkix.Name{CommonName: "other-root"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &otherKey.PublicKey, otherKey)
+	require.NoError(t, err)
+
+	otherCert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	otherRoot := CertAndKeyType{Cert: otherCert, Key: otherKey}
+
+	t.Run("secret store", func(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+		defer setupConfigDir(t)()
+
+		store := newFakeStore()
+		store.put("webserver-"+testCN, stored, key)
+
+		_, _, err := loadLeaf(store, otherRoot, true, 3072)
+
+		require.ErrorIs(t, err, ErrStoredCertificateUnusable)
+		require.ErrorIs(t, err, errLeafNotFromRoot)
+		assert.Empty(t, store.sets)
+
+		certPath, _ := leafPaths()
+		assert.NoFileExists(t, certPath)
+	})
+
+	t.Run("local files", func(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+		defer setupConfigDir(t)()
+
+		certPath, keyPath := leafPaths()
+		writeFiles(t, certPath, keyPath, stored, key)
+
+		_, _, err := loadLeaf(nil, otherRoot, true, 3072)
+
+		require.ErrorIs(t, err, errLeafNotFromRoot)
+
+		onDisk, _, loadErr := LoadCertificateFromFile(certPath, keyPath)
+		require.NoError(t, loadErr)
+		assert.Equal(t, stored.Raw, onDisk.Raw)
+	})
+}
+
+func TestLeaf_ReissueStillServesWhenTheStoreCannotBeWritten(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	stored, key := testLeaf(t, 2048)
+	store := newFakeStore()
+	store.put("webserver-"+testCN, stored, key)
+	store.setErr = errors.New("vault is read-only")
+
+	logs := captureLog(t)
+
+	cert, _, err := loadLeaf(store, root, true, 3072)
+	require.NoError(t, err)
+
+	assert.Equal(t, 3072, KeySize(cert))
+	assert.Contains(t, logs.String(), "served for this run only")
+}
+
+func TestLeaf_UnsupportedConfiguredSize(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	_, _, err := loadLeaf(newFakeStore(), testRoot(t), true, 1024)
+	require.ErrorIs(t, err, ErrUnsupportedKeySize)
+}
+
+func TestLeaf_ReissueNeedsARoot(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	stored, key := testLeaf(t, 2048)
+	store := newFakeStore()
+	store.put("webserver-"+testCN, stored, key)
+
+	_, _, err := loadLeaf(store, CertAndKeyType{}, true, 3072)
+
+	require.ErrorIs(t, err, ErrRootKeyMismatch)
+	assert.Empty(t, store.sets)
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
@@ -222,12 +223,28 @@ func setupCIRACertificates(cfg *config.Config, secretsClient security.Storager) 
 		return fmt.Errorf("loading or generating root certificate: %w", err)
 	}
 
-	_, _, err = loadOrGenerateWebServerCertFunc(secretsClient, certificates.CertAndKeyType{Cert: root, Key: privateKey}, false, cfg.CommonName, "US", "device-management-toolkit", true)
+	leaf, _, err := loadOrGenerateWebServerCertFunc(
+		secretsClient,
+		certificates.CertAndKeyType{Cert: root, Key: privateKey},
+		false, cfg.CommonName, "US", "device-management-toolkit",
+		certificates.LeafOptions{KeySize: int(cfg.MPSCertKeySize), ReissueEnabled: cfg.MPSCertReissueEnabled},
+	)
 	if err != nil {
 		return fmt.Errorf("loading or generating web server certificate: %w", err)
 	}
 
+	log.Printf("CIRA certificate key sizes at startup: leaf=%s, root=%s", keySizeLabel(leaf), keySizeLabel(root))
+
 	return nil
+}
+
+// keySizeLabel formats a certificate's RSA size for the startup log.
+func keySizeLabel(cert *x509.Certificate) string {
+	if size := certificates.KeySize(cert); size > 0 {
+		return fmt.Sprintf("%d-bit", size)
+	}
+
+	return "unknown"
 }
 
 func handleDebugMode(cfg *config.Config, l logger.Interface) {

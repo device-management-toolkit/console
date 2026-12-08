@@ -23,7 +23,17 @@ var (
 	errIncompleteFiles = errors.New("only one of the certificate and key files exists")
 	errRootMissing     = errors.New("no root is stored, but a CIRA server certificate is, so this is not a first start")
 	errKeyMismatch     = errors.New("the private key does not belong to the certificate")
+	errLeafNotFromRoot = errors.New("the stored CIRA server certificate was not issued by the loaded root; " +
+		"restore the root that issued it before reissuing")
 )
+
+// LeafOptions controls the size of the CIRA server (leaf) certificate and whether a stored one is replaced.
+type LeafOptions struct {
+	// KeySize is the RSA size to issue: 2048, 3072 or 4096.
+	KeySize int
+	// ReissueEnabled replaces a stored leaf of a different size, under the existing root. The root is never touched.
+	ReissueEnabled bool
+}
 
 // certSource records where a stored certificate pair was read from.
 type certSource int
@@ -62,6 +72,20 @@ func (s storedCert) unusable(err error) error {
 			"because provisioned devices trust the stored root. Restore it from backup",
 		ErrStoredCertificateUnusable, s.label, err,
 	)
+}
+
+// KeySize returns the RSA modulus size of cert in bits, or 0 if cert is missing or is not an RSA certificate.
+func KeySize(cert *x509.Certificate) int {
+	if cert == nil {
+		return 0
+	}
+
+	pub, ok := cert.PublicKey.(*rsa.PublicKey)
+	if !ok || pub == nil || pub.N == nil {
+		return 0
+	}
+
+	return pub.N.BitLen()
 }
 
 func keyBelongsToCert(cert *x509.Certificate, key *rsa.PrivateKey) bool {
@@ -198,11 +222,12 @@ func LoadOrGenerateRootCertificateWithVault(store security.Storager, addThumbPri
 	return generateAndStoreRootCert(store, rootCertName, addThumbPrintToName, commonName, country, organization, strong)
 }
 
-// LoadOrGenerateWebServerCertificateWithVault loads the stored CIRA server (leaf) certificate, or issues one under
-// rootCert on a first start. A stored leaf that cannot be read or parsed is an error, never replaced.
-// The pair is stored at {basePath}/certs/webserver-{commonName} and in the local config directory, which is where
-// the CIRA server reads it.
-func LoadOrGenerateWebServerCertificateWithVault(store security.Storager, rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
+// LoadOrGenerateWebServerCertificateWithVault loads the stored CIRA server (leaf) certificate, or issues one under rootCert.
+// If the stored leaf's key size differs from opts.KeySize it is replaced only when opts.ReissueEnabled is set;
+// otherwise it is served unchanged and a warning names both sizes. A stored leaf that cannot be read or parsed
+// is an error, never replaced. The pair is stored at {basePath}/certs/webserver-{commonName} and in the local
+// config directory, which is where the CIRA server reads it.
+func LoadOrGenerateWebServerCertificateWithVault(store security.Storager, rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, opts LeafOptions) (*x509.Certificate, *rsa.PrivateKey, error) {
 	sc := webServerStoredCert(commonName)
 
 	cert, key, source, err := loadStored(store, sc)
@@ -211,7 +236,19 @@ func LoadOrGenerateWebServerCertificateWithVault(store security.Storager, rootCe
 	}
 
 	if source == sourceNone {
-		return generateAndStoreWebServerCert(store, rootCert, sc.name, addThumbPrintToName, commonName, country, organization, strong)
+		return generateAndStoreWebServerCert(store, rootCert, sc.name, addThumbPrintToName, commonName, country, organization, opts.KeySize)
+	}
+
+	if current := KeySize(cert); current != opts.KeySize {
+		if opts.ReissueEnabled {
+			return reissueWebServerCert(store, rootCert, sc, cert, addThumbPrintToName, commonName, country, organization, current, opts.KeySize)
+		}
+
+		log.Printf(
+			"Warning: the stored %s is %d-bit but app.mps_cert_key_size is %d-bit. It was not reissued because "+
+				"app.mps_cert_reissue_enabled is false; set it to true to reissue only the server certificate under the existing root",
+			sc.label, current, opts.KeySize,
+		)
 	}
 
 	if source == sourceStore {
@@ -224,14 +261,59 @@ func LoadOrGenerateWebServerCertificateWithVault(store security.Storager, rootCe
 	return cert, key, nil
 }
 
-// generateAndStoreWebServerCert issues a first CIRA server certificate and stores it.
-func generateAndStoreWebServerCert(store security.Storager, rootCert CertAndKeyType, certName string, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	cert, key, err := IssueWebServerCertificate(rootCert, addThumbPrintToName, commonName, country, organization, strong)
+// reissueWebServerCert replaces the stored leaf under the existing root; the root and its key are untouched.
+func reissueWebServerCert(store security.Storager, rootCert CertAndKeyType, sc storedCert, stored *x509.Certificate, addThumbPrintToName bool, commonName, country, organization string, currentSize, keySize int) (*x509.Certificate, *rsa.PrivateKey, error) {
+	// A valid but different root key (e.g. after a partial restore) would sign a leaf the stored root cannot verify.
+	if err := verifyRootKey(rootCert); err != nil {
+		return nil, nil, err
+	}
+
+	// After a partial restore the root pair can be self-consistent while the working leaf came from another root,
+	// the one provisioned devices trust. A leaf issued under the loaded root would not be trusted, so keep the stored one.
+	if err := stored.CheckSignatureFrom(rootCert.Cert); err != nil {
+		return nil, nil, sc.unusable(fmt.Errorf("%w: %w", errLeafNotFromRoot, err))
+	}
+
+	log.Printf("Reissuing the CIRA server certificate under the existing root: %d-bit -> %d-bit", currentSize, keySize)
+
+	// IssueWebServerCertificate also writes the cert/key files the CIRA server reads.
+	cert, key, err := IssueWebServerCertificate(rootCert, addThumbPrintToName, commonName, country, organization, keySize)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	log.Println("New web server certificate generated")
+	if store != nil {
+		if storeErr := SaveCertificateToStore(store, sc.name, cert, key); storeErr != nil {
+			log.Printf("Warning: the reissued CIRA server certificate could not be stored in the secret store, "+
+				"so it is served for this run only and will be reissued again on the next start: %v", storeErr)
+		} else {
+			log.Println("Reissued CIRA server certificate stored in the secret store")
+		}
+	}
+
+	return cert, key, nil
+}
+
+func verifyRootKey(root CertAndKeyType) error {
+	if root.Cert == nil || root.Key == nil {
+		return fmt.Errorf("%w: root certificate or key is missing", ErrRootKeyMismatch)
+	}
+
+	if !keyBelongsToCert(root.Cert, root.Key) {
+		return ErrRootKeyMismatch
+	}
+
+	return nil
+}
+
+// generateAndStoreWebServerCert issues a first CIRA server certificate and stores it.
+func generateAndStoreWebServerCert(store security.Storager, rootCert CertAndKeyType, certName string, addThumbPrintToName bool, commonName, country, organization string, keySize int) (*x509.Certificate, *rsa.PrivateKey, error) {
+	cert, key, err := IssueWebServerCertificate(rootCert, addThumbPrintToName, commonName, country, organization, keySize)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	log.Printf("New CIRA server certificate generated (%d-bit)", keySize)
 
 	if store != nil {
 		if storeErr := SaveCertificateToStore(store, certName, cert, key); storeErr != nil {

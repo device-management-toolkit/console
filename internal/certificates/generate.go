@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
+
+	"github.com/device-management-toolkit/console/config"
 )
 
 // Certificate file path constants.
@@ -48,6 +50,10 @@ var (
 	// ErrStoredCertificateUnusable means stored CIRA certificate material exists but cannot be read
 	// or parsed. Startup stops rather than regenerate: every provisioned device trusts the stored root.
 	ErrStoredCertificateUnusable = errors.New("stored CIRA certificate exists but cannot be used")
+	// ErrUnsupportedKeySize means a requested CIRA server certificate size is not 2048, 3072 or 4096.
+	ErrUnsupportedKeySize = errors.New("unsupported CIRA server certificate key size")
+	// ErrRootKeyMismatch means the stored root key does not belong to the stored root certificate.
+	ErrRootKeyMismatch = errors.New("root key does not match the root certificate")
 )
 
 // ObjectStorager extends security.Storager with object storage capabilities.
@@ -243,6 +249,8 @@ func GenerateRootCertificate(addThumbPrintToName bool, commonName, country, orga
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+		// Root and leaf are signed with SHA-384, as in MPS.
+		SignatureAlgorithm: x509.SHA384WithRSA,
 	}
 
 	// Create a self-signed certificate
@@ -272,14 +280,15 @@ type CertAndKeyType struct {
 	Key  *rsa.PrivateKey
 }
 
-func IssueWebServerCertificate(rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	keyLength := 2048
-	if strong {
-		keyLength = 3072
+// IssueWebServerCertificate issues the CIRA server (leaf) certificate under rootCert, signed with SHA-384.
+// keySize must be 2048, 3072 or 4096.
+func IssueWebServerCertificate(rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, keySize int) (*x509.Certificate, *rsa.PrivateKey, error) {
+	if !config.IsAllowedMPSCertKeySize(keySize) {
+		return nil, nil, fmt.Errorf("%w: %d", ErrUnsupportedKeySize, keySize)
 	}
 
 	// Generate RSA keys
-	keys, err := rsa.GenerateKey(rand.Reader, keyLength)
+	keys, err := rsa.GenerateKey(rand.Reader, keySize)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -325,6 +334,8 @@ func IssueWebServerCertificate(rootCert CertAndKeyType, addThumbPrintToName bool
 		BasicConstraintsValid: true,
 		IsCA:                  false,
 		SubjectKeyId:          hash[:],
+		// Root and leaf are signed with SHA-384, as in MPS.
+		SignatureAlgorithm: x509.SHA384WithRSA,
 	}
 
 	// Subject Alternative Name

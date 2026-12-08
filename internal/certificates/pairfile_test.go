@@ -138,7 +138,7 @@ func TestWriteCertKeyPair_LeavesOperatorBackupsAlone(t *testing.T) { //nolint:pa
 	certPEM, keyPEM := pemBytes(newCert, newKey)
 	require.NoError(t, writeCertKeyPair(certPath, keyPath, certPEM, keyPEM))
 
-	_, _, err := loadLeaf(nil, testRoot(t))
+	_, _, err := loadLeaf(nil, testRoot(t), false, 3072)
 	require.NoError(t, err)
 
 	assertLivePair(t, certPath+".bak", keyPath+".bak", oldCert)
@@ -164,7 +164,7 @@ func TestRecovery_FinishesASwapCutBetweenTheKeyAndTheCertificate(t *testing.T) {
 
 	logs := captureLog(t)
 
-	cert, _, err := loadLeaf(nil, root)
+	cert, _, err := loadLeaf(nil, root, false, 3072)
 	require.NoError(t, err)
 
 	assert.Equal(t, newCert.Raw, cert.Raw)
@@ -191,7 +191,7 @@ func TestRecovery_FinishesASwapWhoseCertificateRenamePersistedFirst(t *testing.T
 
 	logs := captureLog(t)
 
-	cert, _, err := loadLeaf(nil, root)
+	cert, _, err := loadLeaf(nil, root, false, 3072)
 	require.NoError(t, err)
 
 	assert.Equal(t, newCert.Raw, cert.Raw)
@@ -213,7 +213,7 @@ func TestRecovery_KeepsTheLivePairWhenTheNewOneWasNeverCommitted(t *testing.T) {
 	writeFiles(t, certPath, keyPath, oldCert, oldKey)
 	writeFiles(t, certPath+stagedSuffix, keyPath+stagedSuffix, newCert, newKey)
 
-	cert, _, err := loadLeaf(nil, root)
+	cert, _, err := loadLeaf(nil, root, false, 2048)
 	require.NoError(t, err)
 
 	assert.Equal(t, oldCert.Raw, cert.Raw)
@@ -231,7 +231,7 @@ func TestRecovery_CommitsAStagedPairWhenNothingWasCommittedYet(t *testing.T) { /
 	// A first start was cut after staging: no live files exist yet.
 	writeFiles(t, certPath+stagedSuffix, keyPath+stagedSuffix, staged, stagedKey)
 
-	cert, _, err := loadLeaf(nil, root)
+	cert, _, err := loadLeaf(nil, root, false, 2048)
 	require.NoError(t, err)
 
 	assert.Equal(t, staged.Raw, cert.Raw)
@@ -269,7 +269,7 @@ func TestLeafFromTheSecretStoreIsWrittenAsAMatchingPairWithNoLeftovers(t *testin
 	store := new(MockObjectStorager)
 	store.On("GetObject", "certs/webserver-"+testCN).Return(map[string]string{"cert": certPEM, "key": keyPEM}, nil)
 
-	cert, _, err := loadLeaf(store, testRoot(t))
+	cert, _, err := loadLeaf(store, testRoot(t), false, 3072)
 	require.NoError(t, err)
 
 	assert.Equal(t, stored.Raw, cert.Raw)
@@ -287,7 +287,7 @@ func TestRecovery_StopsStartupWhenNothingUsableRemains(t *testing.T) { //nolint:
 		require.NoError(t, os.WriteFile(p, []byte("garbage"), 0o600))
 	}
 
-	_, _, err := loadLeaf(nil, testRoot(t))
+	_, _, err := loadLeaf(nil, testRoot(t), false, 2048)
 
 	require.ErrorIs(t, err, ErrStoredCertificateUnusable)
 	assert.FileExists(t, certPath+stagedSuffix, "leftovers stay for the operator when nothing could be recovered")
@@ -325,6 +325,38 @@ func TestRecovery_UnusableLeftoversWithNoLiveFilesAreNotAFirstStart(t *testing.T
 			}
 		})
 	}
+}
+
+// --- local-only reissue cut short ---
+
+func TestReissue_FailureBetweenWritesKeepsTheOldLeafAndTheNextStartSucceeds(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	certPath, keyPath := leafPaths()
+	oldCert, oldKey := testLeaf(t, 2048)
+
+	writeFiles(t, certPath, keyPath, oldCert, oldKey)
+
+	// The reissue stages the certificate and then fails writing the key.
+	blocker := keyPath + stagedSuffix
+	require.NoError(t, os.MkdirAll(filepath.Join(blocker, "x"), 0o700))
+
+	_, _, err := loadLeaf(nil, root, true, 3072)
+	require.Error(t, err)
+
+	// The only working pair is intact, so CIRA is not left without a certificate.
+	assertLivePair(t, certPath, keyPath, oldCert)
+
+	// Once the cause is gone, the next start reissues normally.
+	require.NoError(t, os.RemoveAll(blocker))
+
+	cert, _, err := loadLeaf(nil, root, true, 3072)
+	require.NoError(t, err)
+
+	assert.Equal(t, 3072, KeySize(cert))
+	assertLivePair(t, certPath, keyPath, cert)
+	assertNoLeftovers(t, certPath, keyPath)
 }
 
 func TestFreshRootFilesAreWrittenAsAMatchingPairWithNoLeftovers(t *testing.T) { //nolint:paralleltest // uses os.Chdir
@@ -396,7 +428,7 @@ func TestWriteCertKeyPair_FailureReplacingTheCertificateIsCompletedOnTheNextStar
 	// Once the cause is gone, the next start finishes the pair.
 	require.NoError(t, os.RemoveAll(certPath))
 
-	cert, _, err := loadLeaf(nil, testRoot(t))
+	cert, _, err := loadLeaf(nil, testRoot(t), false, 3072)
 	require.NoError(t, err)
 
 	assert.Equal(t, newCert.Raw, cert.Raw)
