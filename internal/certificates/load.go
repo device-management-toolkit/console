@@ -98,6 +98,11 @@ func loadStored(store security.Storager, sc storedCert) (*x509.Certificate, *rsa
 }
 
 func loadStoredFiles(store security.Storager, sc storedCert) (*x509.Certificate, *rsa.PrivateKey, certSource, error) {
+	// Leftovers from an interrupted write are stored material: failing to rebuild a pair from them is not a first start.
+	if err := recoverInterruptedWrite(sc.certPath, sc.keyPath); err != nil {
+		return nil, nil, sourceNone, sc.unusable(err)
+	}
+
 	certExists, err := fileExists(sc.certPath)
 	if err != nil {
 		return nil, nil, sourceNone, sc.unusable(err)
