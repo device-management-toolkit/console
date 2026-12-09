@@ -161,6 +161,7 @@ Long-lived CIRA sockets are tracked in-process and surfaced through `devices.Fea
 `NewRouter` (`router.go`) mounts:
 
 - **`POST /api/v1/authorize`** — public, JWT issuance via `v1.LoginRoute`. Signed with `cfg.Auth.JWTKey` (HS256), `exp = cfg.Auth.JWTExpiration` (default 24h). When `cfg.Auth.Disabled` is true, the JWT middleware is bypassed, any credentials are accepted, and the response carries an empty `token` with no cookie — only for local/single-user deployments.
+- **`POST /api/v1/authorize/password`** — protected, registered only for standalone `AUTH_SECRET_BACKEND=keyring` (not with `auth.disabled` or OIDC). Changes the administrator password through `usecases.AdminAuth` (`internal/usecase/adminauth`). Keyring-mode tokens (login, redirection, and rpc-go package tokens) carry a `cred` claim bound to the stored password hash, so a password change revokes all of them. In other modes the route does not exist (404).
 - **`/api/v1/*`** (protected): `/devices`, `/amt/*` (every operation that talks to a live device — power, boot, hwinfo, audit/event log, alarms, certs, KVM screen, link preference, consent…), `/ciracert`.
 - **`/api/v1/admin/*`** (protected): `/domains`, `/ciraconfigs`, `/profiles`, `/wirelessconfigs`, `/ieee8021xconfigs`. These are the **former RPS surface** — configuration objects consumed during activation.
 - **`/api/v2/*`** (protected): currently `/amt/version` and `/amt/features`. v2 is where new shapes go; do not retrofit v1.

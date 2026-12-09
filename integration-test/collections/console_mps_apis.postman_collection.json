@@ -1873,7 +1873,23 @@
 					"response": []
 				},
 				{
+					"name": "Get Last BIOS Erase Status",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"description": "Status is one of pending, succeeded, failed, or unknown. Optional biosStatus and biosDetail expose the raw BIOS words, including zero. In Progress (1) maps to pending; Not Updated (2) maps to unknown. Last BIOS boot result, not operation-specific. A succeeded status means BIOS reported the last boot completed without error; it does not confirm completion of the current erase request. Password/authentication failures are reported as failed; unknown or unreachable does not mean success.",
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v2/amt/boot/remoteErase/{{deviceId}}/status",
+							"protocol": "{{protocol}}",
+							"host": ["{{host}}"],
+							"path": ["api", "v2", "amt", "boot", "remoteErase", "{{deviceId}}", "status"]
+						}
+					},
+					"response": []
+				},
+				{
 					"name": "Set Remote Erase Options",
+					"description": "ssdPassword and psid are used only when secureEraseAllSSDs=true and are ignored otherwise. SSD master passwords are limited to 64 bytes with no separate character limit; PSID remains limited to 64 bytes.",
 					"event": [
 						{
 							"listen": "test",
@@ -1899,7 +1915,7 @@
 						"header": [],
 						"body": {
 							"mode": "raw",
-							"raw": "{\r\n    \"secureEraseAllSSDs\": true,\r\n    \"tpmClear\": false,\r\n    \"restoreBIOSToEOM\": false,\r\n    \"unconfigureCSME\": false,\r\n    \"ssdPassword\": \"\"\r\n}",
+							"raw": "{\r\n    \"secureEraseAllSSDs\": true,\r\n    \"tpmClear\": false,\r\n    \"restoreBIOSToEOM\": false,\r\n    \"unconfigureCSME\": false,\r\n    \"ssdPassword\": \"\",\r\n    \"psid\": \"\"\r\n}",
 							"options": {
 								"raw": {
 									"language": "json"
@@ -1921,6 +1937,75 @@
 								"{{deviceId}}"
 							]
 						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "Remote Erase Credential Validation",
+			"item": [
+				{
+					"name": "Ignore SSD Password Without SSD Erase",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Credentials without SSD erase are ignored and reach device lookup\", function () {",
+									"    pm.response.to.have.status(404);",
+									"    pm.expect(pm.response.json().error).to.eq(\"Error not found\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"secureEraseAllSSDs\": false,\r\n    \"tpmClear\": true,\r\n    \"ssdPassword\": \"test-password\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": "{{protocol}}://{{host}}/api/v1/amt/boot/remoteErase/{{deviceId}}"
+					},
+					"response": []
+				},
+				{
+					"name": "Ignore PSID Without SSD Erase",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Credentials without SSD erase are ignored and reach device lookup\", function () {",
+									"    pm.response.to.have.status(404);",
+									"    pm.expect(pm.response.json().error).to.eq(\"Error not found\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "raw",
+							"raw": "{\r\n    \"secureEraseAllSSDs\": false,\r\n    \"unconfigureCSME\": true,\r\n    \"psid\": \"test-psid\"\r\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": "{{protocol}}://{{host}}/api/v1/amt/boot/remoteErase/{{deviceId}}"
 					},
 					"response": []
 				}
@@ -3218,6 +3303,84 @@
 		{
 			"name": "Session",
 			"item": [
+				{
+					"name": "Change standalone administrator password (opt-in)",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"if (pm.environment.get(\"enablePasswordChangeTests\") !== \"true\") {",
+									"    pm.request.body.update(\"{}\");",
+									"}"
+								]
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"type": "text/javascript",
+								"exec": [
+									"pm.test(\"Password changed\", function () {",
+									"    if (pm.environment.get(\"enablePasswordChangeTests\") === \"true\") {",
+									"        pm.response.to.have.status(200);",
+									"        pm.expect(pm.response.json().message).to.eql(\"password changed\");",
+									"    } else {",
+									"        pm.expect([400, 401, 404]).to.include(pm.response.code);",
+									"    }",
+									"});",
+									"if (pm.response.code === 200) {",
+									"    pm.environment.set(\"adminPassword\", pm.environment.get(\"newAdminPassword\"));",
+									"}"
+								]
+							}
+						}
+					],
+					"request": {
+						"auth": {
+							"type": "bearer",
+							"bearer": [
+								{
+									"key": "token",
+									"value": "{{accessToken}}",
+									"type": "string"
+								}
+							]
+						},
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"currentPassword\": \"{{adminPassword}}\",\n    \"newPassword\": \"{{newAdminPassword}}\",\n    \"confirmPassword\": \"{{newAdminPassword}}\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/authorize/password",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"authorize",
+								"password"
+							]
+						},
+						"description": "Opt-in destructive test: enable standalone auth with AUTH_SECRET_BACKEND=keyring and set enablePasswordChangeTests=true, accessToken from /authorize, adminPassword, and newAdminPassword (at least eight characters including a lowercase letter, an uppercase letter, a digit, and a symbol). Changes the real administrator password. By default sends an empty body and checks rejection without changing credentials, including in auth-disabled CI. Returns 400 for invalid input, 401 for invalid session/current password, 404 when the backend is not keyring, or 500 for storage failure."
+					},
+					"response": []
+				},
 				{
 					"name": "Authorize issues a token",
 					"event": [

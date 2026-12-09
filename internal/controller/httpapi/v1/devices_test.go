@@ -19,6 +19,7 @@ import (
 	"github.com/device-management-toolkit/console/internal/controller/httpapi/middleware"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/mocks"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
@@ -53,7 +54,7 @@ func devicesTest(t *testing.T) (*mocks.MockDeviceManagementFeature, *gin.Engine)
 	engine.Use(middleware.ResolveTenant(log))
 	handler := engine.Group("/api/v1")
 
-	NewDeviceRoutes(handler, device, log)
+	NewDeviceRoutes(handler, device, log, nil)
 
 	return device, engine
 }
@@ -1061,4 +1062,68 @@ func verifyRedirectionToken(t *testing.T, tokenString, expectedDeviceID string) 
 	maxWrongExpiration := 24 * time.Hour
 	require.True(t, timeDiff < maxWrongExpiration-time.Hour,
 		"token expiration time %v is suspiciously close to 24 hours (the bug)", timeDiff)
+}
+
+type stubAdminAuth struct {
+	adminauth.Feature
+	tag    string
+	tagErr error
+}
+
+func (s stubAdminAuth) Tag() (string, error) { return s.tag, s.tagErr }
+
+// TestLoginRedirection_KeyringBindsCredential checks that keyring mode binds
+// redirection tokens to the stored password, so a password change revokes them.
+//
+//nolint:paralleltest // shared global config.ConsoleConfig
+func TestLoginRedirection_KeyringBindsCredential(t *testing.T) {
+	setupTestConfig()
+
+	prev := config.ConsoleConfig
+
+	t.Cleanup(func() { config.ConsoleConfig = prev })
+
+	config.ConsoleConfig = &config.Config{Auth: config.Auth{
+		JWTKey: testJWTKey, JWTExpiration: time.Hour, RedirectionJWTExpiration: 5 * time.Minute,
+	}}
+
+	request := func(t *testing.T, auth adminauth.Feature) *httptest.ResponseRecorder {
+		t.Helper()
+
+		device := mocks.NewMockDeviceManagementFeature(gomock.NewController(t))
+		device.EXPECT().GetByID(gomock.Any(), "guid", "", false).Return(&dto.Device{GUID: "guid"}, nil)
+
+		log := logger.New("error")
+		engine := gin.New()
+		engine.Use(middleware.ResolveTenant(log))
+		NewDeviceRoutes(engine.Group("/api/v1"), device, log, auth)
+
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet,
+			"/api/v1/authorize/redirection/guid", http.NoBody)
+		require.NoError(t, err)
+
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+
+		return w
+	}
+
+	t.Run("token carries the credential tag", func(t *testing.T) { //nolint:paralleltest // shared config
+		w := request(t, stubAdminAuth{tag: "current-tag"})
+		require.Equal(t, http.StatusOK, w.Code)
+
+		var body map[string]string
+
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+
+		claims := jwt.MapClaims{}
+		_, _, err := jwt.NewParser().ParseUnverified(body["token"], claims)
+		require.NoError(t, err)
+		require.Equal(t, "current-tag", claims[adminauth.CredentialClaim])
+	})
+
+	t.Run("unreadable keyring fails closed", func(t *testing.T) { //nolint:paralleltest // shared config
+		w := request(t, stubAdminAuth{tagErr: adminauth.ErrStorageUnavailable})
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+	})
 }

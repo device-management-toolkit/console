@@ -1,23 +1,25 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
 	"math/big"
+	"net"
 	"os"
-	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/app"
+	"github.com/device-management-toolkit/console/internal/authsetup"
 	"github.com/device-management-toolkit/console/internal/certificates"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi"
 	"github.com/device-management-toolkit/console/pkg/logger"
+	standaloneSecrets "github.com/device-management-toolkit/console/pkg/secrets"
 	secrets "github.com/device-management-toolkit/console/pkg/secrets/vault"
 )
 
@@ -32,17 +34,7 @@ var (
 const adminPasswordLength = 16
 
 // adminPasswordMinLength is the floor, in runes, for the warning and the generator.
-// No ceiling: this password is only compared against the login request in httpapi/v1.
-const adminPasswordMinLength = 8
-
-// RE2 has no lookahead, so complexity is one regex per required class. The last is
-// "not a letter or digit", broader than the !@#$%^&* AMT profiles require.
-var adminPasswordComplexity = []*regexp.Regexp{
-	regexp.MustCompile(`[a-z]`),
-	regexp.MustCompile(`[A-Z]`),
-	regexp.MustCompile(`\d`),
-	regexp.MustCompile(`[^a-zA-Z0-9]`),
-}
+const adminPasswordMinLength = standaloneSecrets.MinAdminPasswordLength
 
 // Classes used to generate a password. Only @ and * survive being pasted verbatim:
 // $ ! expand in sh, # truncates in make (-include .env), % ^ & break cmd.exe's set.
@@ -62,8 +54,8 @@ var (
 var (
 	initializeConfigFunc = config.NewConfig
 	initializeAppFunc    = app.Init
-	runAppFunc           = func(cfg *config.Config, log logger.Interface) {
-		app.Run(cfg, log)
+	runAppFunc           = func(cfg *config.Config, log logger.Interface, setup *app.FirstRunSetup) {
+		app.Run(cfg, log, setup)
 	}
 	// Certificate loading functions for testability.
 	loadOrGenerateRootCertFunc      = certificates.LoadOrGenerateRootCertificateWithVault
@@ -96,8 +88,13 @@ func main() {
 
 	l := logger.New(cfg.Level)
 
-	handleEncryptionKey(cfg)
-	handleAdminCredentials(cfg)
+	handleEncryptionKey(cfg, secretsClient)
+	setupManager := handleAdminCredentials(cfg)
+
+	setup, err := prepareSetupListener(cfg, setupManager)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// Run with system tray (if built with tray tag and --tray flag) or standard mode
 	if config.TrayMode && !trayBuildEnabled {
@@ -105,11 +102,100 @@ func main() {
 	}
 
 	if trayBuildEnabled && config.TrayMode {
-		runWithTray(cfg, l)
+		runWithTray(cfg, l, setup)
 	} else {
+		logSetupURL(cfg.SetupAPIBase, setupToken(setup))
 		handleDebugMode(cfg, l)
-		runAppFunc(cfg, l)
+		runAppFunc(cfg, l, setup)
 	}
+}
+
+// prepareSetupListener binds the loopback setup listener when first-run setup
+// is pending. The token stays in the Manager; only the non-secret listener URL
+// is put in cfg, for the UI.
+func prepareSetupListener(cfg *config.Config, manager *authsetup.Manager) (*app.FirstRunSetup, error) {
+	if manager == nil {
+		return nil, nil
+	}
+
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("start local setup listener: %w", err)
+	}
+
+	// A bound TCP listener's address always has a port.
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+
+	cfg.SetupAPIBase = "https://localhost:" + port
+
+	return &app.FirstRunSetup{Manager: manager, Listener: listener}, nil
+}
+
+// setupToken returns the pending one-time setup token, or "".
+func setupToken(setup *app.FirstRunSetup) string {
+	if setup == nil {
+		return ""
+	}
+
+	return setup.Manager.SetupToken()
+}
+
+// setupPageURL returns the token-free loopback setup page while first-run
+// setup is pending. The page asks for the token printed on the terminal, so
+// the token never appears in the launched browser's (or tray's) arguments.
+func setupPageURL(cfg *config.Config) string {
+	if cfg.SetupAPIBase == "" {
+		return ""
+	}
+
+	return cfg.SetupAPIBase + authsetup.SetupPagePath
+}
+
+// logWriterIsTerminal reports whether log output goes to an interactive
+// terminal rather than a file, pipe, or journal. Replaceable in tests.
+var logWriterIsTerminal = func() bool {
+	file, ok := log.Writer().(*os.File)
+	if !ok {
+		return false
+	}
+
+	info, err := file.Stat()
+
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// logSetupURL prints the setup URL and token while first-run setup is pending,
+// in every build: the browser and tray open the setup page without the token,
+// and a host without a browser needs the URL too.
+func logSetupURL(setupAPIBase, token string) {
+	if setupAPIBase == "" || token == "" {
+		return
+	}
+
+	// The token must never reach a file. When output is redirected (log file,
+	// pipe, service journal), say where to get it instead.
+	if !logWriterIsTerminal() {
+		log.Print(setupTerminalRequiredMessage)
+
+		return
+	}
+
+	log.Print(setupURLLogMessage(setupAPIBase, token, os.Getenv("NO_COLOR") == ""))
+}
+
+const setupTerminalRequiredMessage = "First-run administrator setup is pending. The one-time setup token is shown only " +
+	"on an interactive terminal and is never written to logs; run Console from a terminal to complete setup."
+
+func setupURLLogMessage(setupAPIBase, token string, color bool) string {
+	if color {
+		return fmt.Sprintf("\033[1;36mSetup URL\033[0m (one-time token expires in 10 minutes): \033[1;33m%s%s#%s\033[0m\n"+
+			"If the setup page asks for a token, enter: \033[1;33m%s\033[0m", setupAPIBase, authsetup.SetupPagePath, token, token)
+	}
+
+	return fmt.Sprintf("Setup URL (one-time token expires in 10 minutes): %s%s#%s\n"+
+		"If the setup page asks for a token, enter: %s", setupAPIBase, authsetup.SetupPagePath, token, token)
 }
 
 func setupCIRACertificates(cfg *config.Config, secretsClient security.Storager) error {
@@ -137,7 +223,7 @@ func handleDebugMode(cfg *config.Config, l logger.Interface) {
 		return
 	}
 
-	if os.Getenv("GIN_MODE") != "debug" {
+	if cfg.SetupAPIBase != "" || os.Getenv("GIN_MODE") != "debug" {
 		go launchBrowser(cfg)
 	}
 }
@@ -163,21 +249,16 @@ func handleSecretsConfig(cfg *config.Config) (security.Storager, error) {
 	return secretsClient, nil
 }
 
-func handleEncryptionKey(cfg *config.Config) {
-	// If encryption key is already provided via config/env, just use it
+func handleEncryptionKey(cfg *config.Config, remoteStorage security.Storager) {
+	// If encryption key is already provided via config/env, use it and sync it to Vault
 	if cfg.EncryptionKey != "" {
 		log.Println("Encryption key loaded from environment")
+		syncKeyToRemote(cfg.EncryptionKey, remoteStorage)
 
 		return
 	}
 
 	toolkitCrypto := security.Crypto{}
-
-	// Try to initialize secret store client for encryption key retrieval
-	remoteStorage, err := handleSecretsConfig(cfg)
-	if err != nil {
-		remoteStorage = nil
-	}
 
 	// Try remote storage first
 	if done := tryRemoteStorage(cfg, remoteStorage); done {
@@ -298,14 +379,28 @@ func tryLocalStorage(cfg *config.Config, localStorage, remoteStorage security.St
 	return false
 }
 
-// syncKeyToRemote syncs an encryption key to the remote storage if available.
+// syncKeyToRemote writes key to remote storage. Nothing stored yet: write it. Same
+// key already stored: no write needed. A different key already stored: warn and
+// leave it as is - every password in the database is encrypted with that key, and
+// overwriting it would make all of them permanently undecryptable.
 func syncKeyToRemote(key string, remoteStorage security.Storager) {
 	if remoteStorage == nil {
 		return
 	}
 
-	if err := remoteStorage.SetKeyValue("default-security-key", key); err != nil {
-		log.Printf("Warning: Failed to sync key to secret store: %v", err)
+	stored, err := remoteStorage.GetKeyValue("default-security-key")
+	if err == nil && stored == key {
+		return
+	}
+
+	if err == nil && stored != key {
+		log.Printf("Warning: encryption key in the secret store differs from the configured one.")
+
+		return
+	}
+
+	if setErr := remoteStorage.SetKeyValue("default-security-key", key); setErr != nil {
+		log.Printf("Warning: Failed to sync key to secret store: %v", setErr)
 	} else {
 		log.Println("Encryption key synced to secret store")
 	}
@@ -355,7 +450,7 @@ func handleKeyNotFound(toolkitCrypto security.Crypto, _, _ security.Storager) st
 }
 
 // generateRandomPassword returns a cryptographically secure password of exactly
-// length characters that satisfies isStrongAdminPassword.
+// length characters that satisfies standaloneSecrets.IsStrongAdminPassword.
 func generateRandomPassword(length int) (string, error) {
 	if length < adminPasswordMinLength {
 		return "", ErrPasswordLengthTooShort
@@ -451,7 +546,7 @@ func handleAdminPassword(cfg *config.Config) {
 // warnOnWeakAdminPassword warns but does not stop startup: migrated MPS/RPS
 // credentials predate this policy, and refusing to boot would lock operators out.
 func warnOnWeakAdminPassword(password string) {
-	if isStrongAdminPassword(password) {
+	if standaloneSecrets.IsStrongAdminPassword(password) {
 		return
 	}
 
@@ -464,18 +559,4 @@ func warnOnWeakAdminPassword(password string) {
 			"and it cuts the value at # regardless of quoting.",
 		adminPasswordMinLength,
 	)
-}
-
-func isStrongAdminPassword(password string) bool {
-	if utf8.RuneCountInString(password) < adminPasswordMinLength {
-		return false
-	}
-
-	for _, rule := range adminPasswordComplexity {
-		if !rule.MatchString(password) {
-			return false
-		}
-	}
-
-	return true
 }

@@ -1102,6 +1102,21 @@ func (mr *MockDeviceManagementFeatureMockRecorder) GetRemoteEraseCapabilities(ct
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRemoteEraseCapabilities", reflect.TypeOf((*MockDeviceManagementFeature)(nil).GetRemoteEraseCapabilities), ctx, guid, tenantID)
 }
 
+// GetRemoteEraseStatus mocks base method.
+func (m *MockDeviceManagementFeature) GetRemoteEraseStatus(ctx context.Context, guid, tenantID string) (v2.RemoteEraseStatus, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetRemoteEraseStatus", ctx, guid, tenantID)
+	ret0, _ := ret[0].(v2.RemoteEraseStatus)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetRemoteEraseStatus indicates an expected call of GetRemoteEraseStatus.
+func (mr *MockDeviceManagementFeatureMockRecorder) GetRemoteEraseStatus(ctx, guid, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRemoteEraseStatus", reflect.TypeOf((*MockDeviceManagementFeature)(nil).GetRemoteEraseStatus), ctx, guid, tenantID)
+}
+
 // GetTLSSettingData mocks base method.
 func (m *MockDeviceManagementFeature) GetTLSSettingData(c context.Context, guid, tenantID string) ([]dto.SettingDataResponse, error) {
 	m.ctrl.T.Helper()

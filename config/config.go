@@ -153,6 +153,7 @@ type (
 		CookieSecure             bool          `yaml:"cookieSecure" env:"AUTH_COOKIE_SECURE"`
 		CookieSameSite           string        `yaml:"cookieSameSite" env:"AUTH_COOKIE_SAME_SITE"`
 		UI                       UIAuthConfig  `yaml:"ui"`
+		SetupAPIBase             string        `yaml:"-" env:"-"`
 	}
 
 	// UIAuthConfig -.

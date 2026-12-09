@@ -29,7 +29,7 @@ func exportTestHarness(t *testing.T) (*mocks.MockDeviceManagementFeature, *gin.E
 	engine := gin.New()
 	handler := engine.Group("/api/v1")
 
-	NewDeviceRoutes(handler, device, log)
+	NewDeviceRoutes(handler, device, log, nil)
 
 	return device, engine
 }
