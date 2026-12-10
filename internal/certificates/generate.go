@@ -47,7 +47,7 @@ var (
 
 	// ErrStoredCertificateUnusable means stored CIRA certificate material exists but cannot be read
 	// or parsed. Startup stops rather than regenerate: every provisioned device trusts the stored root.
-	ErrStoredCertificateUnusable = errors.New("stored CIRA certificate exists but cannot be used")
+	ErrStoredCertificateUnusable = errors.New("stored certificate cannot be used")
 )
 
 // ObjectStorager extends security.Storager with object storage capabilities.

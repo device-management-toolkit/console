@@ -20,8 +20,8 @@ const (
 )
 
 var (
-	errIncompleteFiles = errors.New("only one of the certificate and key files exists")
-	errRootMissing     = errors.New("no root is stored, but a CIRA server certificate is, so this is not a first start")
+	errIncompleteFiles = errors.New("the certificate or key file is missing")
+	errRootMissing     = errors.New("the root is missing but a server certificate exists")
 	errKeyMismatch     = errors.New("the private key does not belong to the certificate")
 )
 
@@ -55,12 +55,21 @@ func rootStoredCert() storedCert {
 	return storedCert{label: "CIRA root certificate", name: rootCertName, certPath: RootCertPath, keyPath: RootKeyPath}
 }
 
-// unusable explains why startup stops: replacing a stored certificate would orphan the devices that trust it.
-func (s storedCert) unusable(err error) error {
+// Remediation hints appended to an unusable error. The right action depends on the cause: restoring from backup
+// fixes damaged or missing data, but would be the wrong step (and could overwrite a good store) when the store or
+// the files merely cannot be reached.
+const (
+	hintRestore     = "Restore it from backup"
+	hintStoreAccess = "Fix the secret store connection, or restore it from backup if it is lost"
+	hintFileAccess  = "Fix access to the certificate files, or restore them from backup if they are lost"
+)
+
+// unusable reports why startup stops. No replacement is generated because provisioned devices trust the stored
+// root: a new one would orphan them. hint tells the operator what to do for this particular cause.
+func (s storedCert) unusable(err error, hint string) error {
 	return fmt.Errorf(
-		"%w: %s: %w. Console will not start and will not generate a replacement, "+
-			"because provisioned devices trust the stored root. Restore it from backup",
-		ErrStoredCertificateUnusable, s.label, err,
+		"%w: %s: %w. Console will not generate a replacement. %s",
+		ErrStoredCertificateUnusable, s.label, err, hint,
 	)
 }
 
@@ -81,7 +90,7 @@ func loadStored(store security.Storager, sc storedCert) (*x509.Certificate, *rsa
 		switch {
 		case err == nil:
 			if !keyBelongsToCert(cert, key) {
-				return nil, nil, sourceNone, sc.unusable(errKeyMismatch)
+				return nil, nil, sourceNone, sc.unusable(errKeyMismatch, hintRestore)
 			}
 
 			log.Printf("%s loaded from the secret store", sc.label)
@@ -90,7 +99,7 @@ func loadStored(store security.Storager, sc storedCert) (*x509.Certificate, *rsa
 		case errors.Is(err, secrets.ErrSecretNotFound), errors.Is(err, ErrStoreNotObjectStorage):
 			// Not stored there: fall through to local files.
 		default:
-			return nil, nil, sourceNone, sc.unusable(fmt.Errorf("reading from the secret store: %w", err))
+			return nil, nil, sourceNone, sc.unusable(fmt.Errorf("reading from the secret store: %w", err), hintStoreAccess)
 		}
 	}
 
@@ -100,12 +109,12 @@ func loadStored(store security.Storager, sc storedCert) (*x509.Certificate, *rsa
 func loadStoredFiles(store security.Storager, sc storedCert) (*x509.Certificate, *rsa.PrivateKey, certSource, error) {
 	certExists, err := fileExists(sc.certPath)
 	if err != nil {
-		return nil, nil, sourceNone, sc.unusable(err)
+		return nil, nil, sourceNone, sc.unusable(err, hintFileAccess)
 	}
 
 	keyExists, err := fileExists(sc.keyPath)
 	if err != nil {
-		return nil, nil, sourceNone, sc.unusable(err)
+		return nil, nil, sourceNone, sc.unusable(err, hintFileAccess)
 	}
 
 	if !certExists && !keyExists {
@@ -113,16 +122,24 @@ func loadStoredFiles(store security.Storager, sc storedCert) (*x509.Certificate,
 	}
 
 	if certExists != keyExists {
-		return nil, nil, sourceNone, sc.unusable(errIncompleteFiles)
+		return nil, nil, sourceNone, sc.unusable(errIncompleteFiles, hintRestore)
 	}
 
 	cert, key, err := LoadCertificateFromFile(sc.certPath, sc.keyPath)
 	if err != nil {
-		return nil, nil, sourceNone, sc.unusable(err)
+		// A filesystem error (e.g. permission denied) means the files could not be read, not that they are damaged.
+		hint := hintRestore
+
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			hint = hintFileAccess
+		}
+
+		return nil, nil, sourceNone, sc.unusable(err, hint)
 	}
 
 	if !keyBelongsToCert(cert, key) {
-		return nil, nil, sourceNone, sc.unusable(errKeyMismatch)
+		return nil, nil, sourceNone, sc.unusable(errKeyMismatch, hintRestore)
 	}
 
 	log.Printf("%s loaded from local files", sc.label)
@@ -187,7 +204,7 @@ func LoadOrGenerateRootCertificateWithVault(store security.Storager, addThumbPri
 	}
 
 	if leafSource != sourceNone {
-		return nil, nil, sc.unusable(errRootMissing)
+		return nil, nil, sc.unusable(errRootMissing, hintRestore)
 	}
 
 	return generateAndStoreRootCert(store, rootCertName, addThumbPrintToName, commonName, country, organization, strong)
