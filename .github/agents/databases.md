@@ -26,7 +26,10 @@ docker compose down --remove-orphans         # stop everything
 MongoDB sits behind a Compose profile, so plain `docker compose up -d` will
 not start it. You must pass `--profile mongo`.
 
-Then set `DB_PROVIDER` (and `DB_URL` for Postgres) in your `.env`.
+Then set `DB_PROVIDER` and `DB_URL` in your `.env`. MongoDB has a 30-second
+connection and ping deadline. Index creation and data migrations start
+after the ping with a separate 10-minute budget. To increase it, set
+`DB_MONGO_MIGRATION_TIMEOUT` to a Go duration such as `30m`.
 
 ## Migrations
 
@@ -40,8 +43,11 @@ embedded into the binary (`//go:embed all:migrations` in
 | SQLite | `setupLocalDB` applies the same embedded migrations |
 | MongoDB | Skipped entirely — `Init` returns early. Mongo is schemaless; `ensureIndexes` in `internal/usecase/nosqldb/mongo` creates the unique constraints instead. |
 
-So a new migration file affects **both** SQL backends. Write SQL that works on
-Postgres and SQLite, and test on both.
+Migrations under `internal/app/migrations/` affect both SQL backends. For
+device inventory sort indexes, Console resolves the collation markers to
+`COLLATE "C"` on PostgreSQL. SQLite ignores the markers as comments and uses
+its default binary collation. Use Console startup to apply this migration on
+PostgreSQL so the index collations match the device list query.
 
 ### Writing a migration
 

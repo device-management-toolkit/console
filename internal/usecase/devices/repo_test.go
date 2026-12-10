@@ -1354,3 +1354,31 @@ func TestUpdateWithCredentialsManagesDiscoveredDevice(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // The error case wraps a shared package-level error.
+func TestListDevices(t *testing.T) {
+	t.Run("preserves count while converting the page", func(t *testing.T) {
+		u, repo, _ := devicesTest(t)
+		query := entity.DeviceListQuery{Count: true, Top: 1, Skip: 1}
+		repo.EXPECT().ListDevices(gomock.Any(), "tenant", query).
+			Return([]entity.Device{{GUID: "g2", DeviceInfo: `{"fwVersion":"16.1"}`}}, 3, nil)
+
+		rows, count, err := u.ListDevices(t.Context(), "tenant", query)
+		require.NoError(t, err)
+		require.Equal(t, 3, count)
+		require.Len(t, rows, 1)
+		require.Equal(t, "g2", rows[0].GUID)
+		require.Equal(t, "16.1", rows[0].DeviceInfo.FWVersion)
+	})
+
+	t.Run("wraps repository errors", func(t *testing.T) {
+		u, repo, _ := devicesTest(t)
+		query := entity.DeviceListQuery{}
+		repo.EXPECT().ListDevices(gomock.Any(), "tenant", query).Return(nil, 0, context.Canceled)
+
+		rows, count, err := u.ListDevices(t.Context(), "tenant", query)
+		require.ErrorContains(t, err, "ListDevices")
+		require.Nil(t, rows)
+		require.Zero(t, count)
+	})
+}
