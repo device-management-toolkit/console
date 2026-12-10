@@ -723,9 +723,6 @@ func TestUpdateCertStore(t *testing.T) {
 					GetByName(context.Background(), "example-domain", "tenant-id-456").
 					Return(newPFXInDBDomain(), nil)
 				repo.EXPECT().
-					GetByName(context.Background(), "example-domain", "tenant-id-456").
-					Return(newPFXInDBDomain(), nil)
-				repo.EXPECT().
 					Update(context.Background(), pfxInDBUpdateEntity).
 					Return(true, nil)
 				repo.EXPECT().
@@ -740,9 +737,6 @@ func TestUpdateCertStore(t *testing.T) {
 			certStore: &mockObjectStore{object: map[string]string{"cert": "vault-pfx", "password": "vault-password"}},
 			input:     noCertDTO,
 			mock: func(repo *mocks.MockDomainsRepository) {
-				repo.EXPECT().
-					GetByName(context.Background(), "example-domain", "tenant-id-456").
-					Return(newLegacyVaultDomain(), nil)
 				repo.EXPECT().
 					GetByName(context.Background(), "example-domain", "tenant-id-456").
 					Return(newLegacyVaultDomain(), nil)
@@ -953,7 +947,6 @@ func TestMetadataUpdateWithVaultUsesStoredProfileName(t *testing.T) {
 		return &storedCopy
 	}
 	useCase, repo := domainsTestWithStore(t, store)
-	repo.EXPECT().GetByName(context.Background(), requestedProfileName, tenantID).Return(newStored(), nil)
 	repo.EXPECT().GetByName(context.Background(), requestedProfileName, tenantID).Return(newStored(), nil)
 	repo.EXPECT().Update(context.Background(), updateEntity).Return(true, nil)
 	repo.EXPECT().GetByName(context.Background(), requestedProfileName, tenantID).Return(updateEntity, nil)
