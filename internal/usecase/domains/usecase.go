@@ -147,6 +147,11 @@ func (uc *UseCase) GetByNameWithCert(ctx context.Context, domainName, tenantID s
 		return nil, ErrNotFound
 	}
 
+	return uc.attachVaultCert(data, tenantID)
+}
+
+// attachVaultCert fills in the cert password (and legacy cert) from Vault when it is not in the DB row.
+func (uc *UseCase) attachVaultCert(data *entity.Domain, tenantID string) (*entity.Domain, error) {
 	if uc.certStore == nil {
 		return data, nil
 	}
@@ -236,7 +241,7 @@ func (uc *UseCase) Delete(ctx context.Context, domainName, tenantID string) erro
 }
 
 func (uc *UseCase) Update(ctx context.Context, d *dto.Domain) (*dto.Domain, error) {
-	oldDomain, err := uc.GetByNameWithCert(ctx, d.ProfileName, d.TenantID)
+	snapshot, oldDomain, err := uc.loadForUpdate(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +270,7 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Domain) (*dto.Domain, erro
 		if err := uc.applyCertUpdate(d, d1, encryptedNewPassword); err != nil {
 			return nil, err
 		}
-	} else if err := uc.preserveStoredCertFields(ctx, d, d1); err != nil {
+	} else if err := uc.preserveStoredCertFields(snapshot, d.TenantID, d1); err != nil {
 		return nil, err
 	}
 
@@ -288,19 +293,36 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Domain) (*dto.Domain, erro
 	return d2, nil
 }
 
-func (uc *UseCase) preserveStoredCertFields(ctx context.Context, d *dto.Domain, updated *entity.Domain) error {
-	objStore, ok := uc.certStore.(ObjectStorager)
-	if !ok {
-		return nil
-	}
-
+// loadForUpdate reads the domain once. The snapshot is the raw DB row; old also has the Vault values when needed.
+func (uc *UseCase) loadForUpdate(ctx context.Context, d *dto.Domain) (snapshot, old *entity.Domain, err error) {
 	stored, err := uc.repo.GetByName(ctx, d.ProfileName, d.TenantID)
 	if err != nil {
-		return ErrDatabase.Wrap("Update", "uc.repo.GetByName", err)
+		return nil, nil, ErrDatabase.Wrap("Update", "uc.repo.GetByName", err)
 	}
 
 	if stored == nil {
-		return ErrNotFound
+		return nil, nil, ErrNotFound
+	}
+
+	raw := *stored
+	old = stored
+
+	// A replacement cert overwrites the stored cert, so a missing Vault entry must not block it.
+	if d.ProvisioningCert == "" {
+		old, err = uc.attachVaultCert(stored, d.TenantID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return &raw, old, nil
+}
+
+// preserveStoredCertFields keeps the old cert and password as they are when the update has no new cert.
+func (uc *UseCase) preserveStoredCertFields(stored *entity.Domain, tenantID string, updated *entity.Domain) error {
+	objStore, ok := uc.certStore.(ObjectStorager)
+	if !ok {
+		return nil
 	}
 
 	if stored.ProvisioningCert != "" && stored.ProvisioningCertPassword != "" {
@@ -310,9 +332,9 @@ func (uc *UseCase) preserveStoredCertFields(ctx context.Context, d *dto.Domain, 
 		return nil
 	}
 
-	certKey := domainCertKey(d.TenantID, stored.ProfileName)
+	certKey := domainCertKey(tenantID, stored.ProfileName)
 	if stored.ProvisioningCert != "" {
-		certKey = domainCertKeyForPFX(d.TenantID, stored.ProfileName, stored.ProvisioningCert)
+		certKey = domainCertKeyForPFX(tenantID, stored.ProfileName, stored.ProvisioningCert)
 	}
 
 	certData, err := objStore.GetObject(certKey)
