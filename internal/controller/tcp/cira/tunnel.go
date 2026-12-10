@@ -94,7 +94,9 @@ func (s *Server) ListenAndServe() error {
 		tls.TLS_RSA_WITH_AES_256_CBC_SHA,
 	)
 
-	listener, err := tls.Listen("tcp", ":"+port, config)
+	// CIRA intentionally listens on all interfaces: remote AMT devices initiate
+	// inbound connections to this server from the network.
+	listener, err := tls.Listen("tcp", net.JoinHostPort("", port), config)
 	if err != nil {
 		return err
 	}
