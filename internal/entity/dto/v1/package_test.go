@@ -21,6 +21,9 @@ func TestPackageRequestProfileRequiredForActivate(t *testing.T) {
 		{"activate without profile is invalid", "activate", "", true},
 		{"activate with profile is valid", "activate", "profile1", false},
 		{"deactivate without profile is valid", "deactivate", "", false},
+		{"discovery without profile is valid", "discovery", "", false},
+		{"healthcheck without profile is valid", "healthcheck", "", false},
+		{"unknown command is invalid", "configure", "", true},
 	}
 
 	for _, tt := range tests {
