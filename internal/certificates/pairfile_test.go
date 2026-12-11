@@ -530,6 +530,64 @@ func TestWriteCertKeyPair_StopsWhenAnEarlierInterruptedWriteCannotBeRecovered(t 
 	}
 }
 
+func TestWriteCertKeyPair_DiscardsAFirstWriteCutWhileStaging(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	certPath, keyPath := leafPaths()
+	staged, stagedKey := testLeaf(t, 2048)
+	stagedCertPEM, stagedKeyPEM := pemBytes(staged, stagedKey)
+
+	// A first write cut while staging: half-written staged files and no live files.
+	require.NoError(t, os.WriteFile(certPath+stagedSuffix, stagedCertPEM[:300], 0o600))
+	require.NoError(t, os.WriteFile(keyPath+stagedSuffix, stagedKeyPEM[:400], 0o600))
+
+	cert, key := testLeaf(t, 2048)
+	certPEM, keyPEM := pemBytes(cert, key)
+
+	require.NoError(t, writeCertKeyPair(certPath, keyPath, certPEM, keyPEM))
+
+	assertLivePair(t, certPath, keyPath, cert)
+	assertNoLeftovers(t, certPath, keyPath)
+}
+
+func TestRecovery_GeneratesANewRootWhenAFirstWriteWasCutWhileStaging(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	rootCertPEM, rootKeyPEM := pemBytes(root.Cert, root.Key)
+
+	require.NoError(t, os.WriteFile(RootCertPath+stagedSuffix, rootCertPEM[:300], 0o600))
+	require.NoError(t, os.WriteFile(RootKeyPath+stagedSuffix, rootKeyPEM[:400], 0o600))
+
+	cert, _, err := LoadOrGenerateRootCertificateWithVault(nil, false, testCN, "US", "Org", true)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, root.Cert.Raw, cert.Raw, "the half-written root is discarded and a new one generated")
+	assertLivePair(t, RootCertPath, RootKeyPath, cert)
+	assertNoLeftovers(t, RootCertPath, RootKeyPath)
+}
+
+func TestRecovery_StopsWhenALiveFileExistsAndNoPairCanBeRebuilt(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	certPath, keyPath := leafPaths()
+	liveCert, liveKey := testLeaf(t, 2048)
+	_, liveKeyPEM := pemBytes(liveCert, liveKey)
+
+	// Only the key is live; the staged files cannot complete it, so the key may be the only copy of stored material.
+	require.NoError(t, os.WriteFile(keyPath, liveKeyPEM, 0o600))
+	require.NoError(t, os.WriteFile(certPath+stagedSuffix, []byte("garbage"), 0o600))
+	require.NoError(t, os.WriteFile(keyPath+stagedSuffix, []byte("garbage"), 0o600))
+
+	err := recoverInterruptedWrite(certPath, keyPath)
+
+	require.ErrorIs(t, err, errUnrecoverableWrite)
+	assert.Contains(t, err.Error(), "remove the "+stagedSuffix+" files to start again")
+	assert.FileExists(t, keyPath)
+	assert.FileExists(t, certPath+stagedSuffix)
+	assert.FileExists(t, keyPath+stagedSuffix)
+}
+
 func TestSyncDir_ReportsAMissingDirectory(t *testing.T) {
 	t.Parallel()
 

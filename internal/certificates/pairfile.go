@@ -87,8 +87,9 @@ func writeCertKeyPair(certPath, keyPath string, certPEM, keyPEM []byte) error {
 }
 
 // recoverInterruptedWrite completes or discards a writeCertKeyPair that was cut short (crash, power loss, full disk)
-// before the files are read. It does nothing when no staged file exists. If staged files exist but no usable pair can
-// be rebuilt, it returns an error and leaves the files for the operator: that is stored material, not a first start.
+// before the files are read. It does nothing when no staged file exists. Unusable staged files with no live files are
+// a first write cut while staging and are discarded. If live files exist but no usable pair can be rebuilt, it returns
+// an error and leaves the files for the operator: that is stored material, not a first start.
 func recoverInterruptedWrite(certPath, keyPath string) error {
 	stagedCert, stagedKey := certPath+stagedSuffix, keyPath+stagedSuffix
 
@@ -123,9 +124,14 @@ func recoverInterruptedWrite(certPath, keyPath string) error {
 		}
 
 		log.Printf("Recovered %s after an interrupted first write", certPath)
+	case !anyExists(certPath, keyPath):
+		// First write cut while staging: nothing was ever live, so nothing depends on the half-written files. They are
+		// discarded and the caller writes a fresh pair.
+		log.Printf("Discarded an incomplete first write of %s; a new pair will be written", certPath)
 	default:
-		return fmt.Errorf("%w: %s and %s hold no usable pair, and none could be rebuilt from the %s files left behind",
-			errUnrecoverableWrite, certPath, keyPath, stagedSuffix)
+		return fmt.Errorf("%w: %s and %s hold no usable pair, and none could be rebuilt from the %s files left behind; "+
+			"check the files and remove the %s files to start again",
+			errUnrecoverableWrite, certPath, keyPath, stagedSuffix, stagedSuffix)
 	}
 
 	discard(stagedCert, stagedKey)
