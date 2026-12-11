@@ -44,7 +44,10 @@ var (
 	ErrStoreNotObjectStorage = errors.New("store does not support object storage")
 	ErrDecodeCertificatePEM  = errors.New("failed to decode certificate PEM")
 	ErrDecodePrivateKeyPEM   = errors.New("failed to decode private key PEM")
-	ErrCertFilesNotFound     = errors.New("certificate files not found")
+
+	// ErrStoredCertificateUnusable means stored CIRA certificate material exists but cannot be read
+	// or parsed. Startup stops rather than regenerate: every provisioned device trusts the stored root.
+	ErrStoredCertificateUnusable = errors.New("stored certificate cannot be used")
 )
 
 // ObjectStorager extends security.Storager with object storage capabilities.
@@ -169,86 +172,6 @@ func LoadCertificateFromFile(certPath, keyPath string) (*x509.Certificate, *rsa.
 	return cert, privateKey, nil
 }
 
-// CheckAndLoadOrGenerateRootCertificate checks if root certificate files exist,
-// loads them if they do, or generates new ones if they don't.
-func CheckAndLoadOrGenerateRootCertificate(addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	// Check if both files exist
-	_, certErr := os.Stat(RootCertPath)
-	_, keyErr := os.Stat(RootKeyPath)
-
-	if certErr == nil && keyErr == nil {
-		// Files exist, try to load them
-		cert, key, err := LoadCertificateFromFile(RootCertPath, RootKeyPath)
-		if err == nil {
-			return cert, key, nil
-		}
-		// If loading fails, fall through to generation
-		log.Printf("Warning: Failed to load existing certificates: %v. Generating new ones...", err)
-	}
-
-	// Files don't exist or loading failed, generate new certificates
-	return GenerateRootCertificate(addThumbPrintToName, commonName, country, organization, strong)
-}
-
-// LoadOrGenerateRootCertificateWithVault attempts to load the root certificate from Vault first,
-// falls back to local files, and generates new certificates if neither exists.
-// When a new certificate is generated, it is stored in Vault (if available) and locally.
-// Certificate is stored at: {basePath}/certs/root.
-func LoadOrGenerateRootCertificateWithVault(store security.Storager, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	const certName = "root"
-
-	// Try Vault first (primary store for high-value certs)
-	if store != nil {
-		cert, key, err := LoadCertificateFromStore(store, certName)
-		if err == nil {
-			log.Println("Root certificate loaded from Vault")
-
-			return cert, key, nil
-		}
-
-		log.Printf("Could not load root certificate from Vault: %v. Checking local files...", err)
-	}
-
-	// Try local files as fallback
-	cert, key, err := tryLoadRootCertFromFiles(store, certName)
-	if err == nil {
-		return cert, key, nil
-	}
-
-	// Generate new certificates
-	return generateAndStoreRootCert(store, certName, addThumbPrintToName, commonName, country, organization, strong)
-}
-
-// tryLoadRootCertFromFiles attempts to load root certificate from local files and sync to vault.
-func tryLoadRootCertFromFiles(store security.Storager, certName string) (*x509.Certificate, *rsa.PrivateKey, error) {
-	_, certErr := os.Stat(RootCertPath)
-	_, keyErr := os.Stat(RootKeyPath)
-
-	if certErr != nil || keyErr != nil {
-		return nil, nil, ErrCertFilesNotFound
-	}
-
-	cert, key, err := LoadCertificateFromFile(RootCertPath, RootKeyPath)
-	if err != nil {
-		log.Printf("Warning: Failed to load existing certificates: %v. Generating new ones...", err)
-
-		return nil, nil, err
-	}
-
-	log.Println("Root certificate loaded from local files")
-
-	// Sync to Vault for future use
-	if store != nil {
-		if syncErr := SaveCertificateToStore(store, certName, cert, key); syncErr != nil {
-			log.Printf("Warning: Failed to sync root certificate to Vault: %v", syncErr)
-		} else {
-			log.Println("Root certificate synced to Vault")
-		}
-	}
-
-	return cert, key, nil
-}
-
 // generateAndStoreRootCert generates a new root certificate and stores it.
 func generateAndStoreRootCert(store security.Storager, certName string, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
 	cert, key, err := GenerateRootCertificate(addThumbPrintToName, commonName, country, organization, strong)
@@ -267,118 +190,6 @@ func generateAndStoreRootCert(store security.Storager, certName string, addThumb
 		}
 	}
 
-	return cert, key, nil
-}
-
-// CheckAndLoadOrGenerateWebServerCertificate checks if web server certificate files exist,
-// loads them if they do, or generates new ones if they don't.
-func CheckAndLoadOrGenerateWebServerCertificate(rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	certPath := "config/" + commonName + "_cert.pem"
-	keyPath := "config/" + commonName + "_key.pem"
-
-	// Check if both files exist
-	_, certErr := os.Stat(certPath)
-	_, keyErr := os.Stat(keyPath)
-
-	if certErr == nil && keyErr == nil {
-		// Files exist, try to load them
-		cert, key, err := LoadCertificateFromFile(certPath, keyPath)
-		if err == nil {
-			return cert, key, nil
-		}
-		// If loading fails, fall through to generation
-		log.Printf("Warning: Failed to load existing certificates: %v. Generating new ones...", err)
-	}
-
-	// Files don't exist or loading failed, generate new certificates
-	return IssueWebServerCertificate(rootCert, addThumbPrintToName, commonName, country, organization, strong)
-}
-
-// LoadOrGenerateWebServerCertificateWithVault attempts to load the web server certificate from Vault first,
-// falls back to local files, and generates new certificates if neither exists.
-// When a new certificate is generated, it is stored in Vault (if available) and locally.
-// Certificate is stored at: {basePath}/certs/webserver-{commonName}.
-func LoadOrGenerateWebServerCertificateWithVault(store security.Storager, rootCert CertAndKeyType, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	certName := "webserver-" + commonName
-	certPath := "config/" + commonName + "_cert.pem"
-	keyPath := "config/" + commonName + "_key.pem"
-
-	// Try Vault first (primary store for high-value certs)
-	if store != nil {
-		cert, key, err := LoadCertificateFromStore(store, certName)
-		if err == nil {
-			log.Println("Web server certificate loaded from Vault")
-
-			// CIRA reads the cert/key from disk; make sure local files exist.
-			if saveErr := saveCertAndKeyToFiles(commonName, cert.Raw, key); saveErr != nil {
-				return nil, nil, fmt.Errorf("write web server certificate files: %w", saveErr)
-			}
-
-			return cert, key, nil
-		}
-
-		log.Printf("Could not load web server certificate from Vault: %v. Checking local files...", err)
-	}
-
-	// Try local files as fallback
-	cert, key, err := tryLoadWebServerCertFromFiles(store, certName, certPath, keyPath)
-	if err == nil {
-		return cert, key, nil
-	}
-
-	// Generate new certificates
-	return generateAndStoreWebServerCert(store, rootCert, certName, addThumbPrintToName, commonName, country, organization, strong)
-}
-
-// tryLoadWebServerCertFromFiles attempts to load web server certificate from local files and sync to vault.
-func tryLoadWebServerCertFromFiles(store security.Storager, certName, certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
-	_, certErr := os.Stat(certPath)
-	_, keyErr := os.Stat(keyPath)
-
-	if certErr != nil || keyErr != nil {
-		return nil, nil, ErrCertFilesNotFound
-	}
-
-	cert, key, err := LoadCertificateFromFile(certPath, keyPath)
-	if err != nil {
-		log.Printf("Warning: Failed to load existing certificates: %v. Generating new ones...", err)
-
-		return nil, nil, err
-	}
-
-	log.Println("Web server certificate loaded from local files")
-
-	// Sync to Vault for future use
-	if store != nil {
-		if syncErr := SaveCertificateToStore(store, certName, cert, key); syncErr != nil {
-			log.Printf("Warning: Failed to sync web server certificate to Vault: %v", syncErr)
-		} else {
-			log.Println("Web server certificate synced to Vault")
-		}
-	}
-
-	return cert, key, nil
-}
-
-// generateAndStoreWebServerCert generates a new web server certificate and stores it.
-func generateAndStoreWebServerCert(store security.Storager, rootCert CertAndKeyType, certName string, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	cert, key, err := IssueWebServerCertificate(rootCert, addThumbPrintToName, commonName, country, organization, strong)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	log.Println("New web server certificate generated")
-
-	// Store in Vault (primary)
-	if store != nil {
-		if storeErr := SaveCertificateToStore(store, certName, cert, key); storeErr != nil {
-			log.Printf("Warning: Failed to store web server certificate in Vault: %v", storeErr)
-		} else {
-			log.Println("Web server certificate stored in Vault")
-		}
-	}
-
-	// IssueWebServerCertificate already wrote the cert/key files to disk.
 	return cert, key, nil
 }
 

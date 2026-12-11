@@ -120,7 +120,7 @@ config/                // config.yml, generated certs, package-level config.Conf
 1. `config.NewConfig()` layers defaults (`defaultConfig`) → `config/config.yml` (auto-created on first run) → env vars via `cleanenv`. The resulting `*config.Config` is also stashed in the package-level `config.ConsoleConfig` singleton — that's how middleware/handlers read auth settings without constructor-passing.
 2. `handleSecretsConfig` dials Vault if `SECRETS_ADDR` and `SECRETS_TOKEN` are set. Vault stores the AMT encryption key (`default-security-key`) and domain certificates.
 3. `handleEncryptionKey` tries Vault → OS keyring (`zalando/go-keyring`) → prompts the user to generate. The key is required to encrypt device passwords; losing it makes existing rows unreadable.
-4. `setupCIRACertificates` (only if `APP_DISABLE_CIRA=false`) loads/generates the root + web-server certs that the CIRA listener will present to AMT.
+4. `setupCIRACertificates` (only if `APP_DISABLE_CIRA=false`) loads/generates the root + web-server certs that the CIRA listener will present to AMT. The root is created once and **never regenerated**: every provisioned device trusts it. Stored material that exists but cannot be read or parsed (including a secret-store read failure, or a configured secret store that cannot be initialized) stops startup instead of being replaced.
 5. `app.Run` then constructs:
    - **Repos** via `buildRepos` — switches on `cfg.Provider` (`postgres` | `sqlite` (default) | `mongo`).
    - **Usecases** via `usecase.NewUseCases(repos, log, certStore)` — wires every feature.

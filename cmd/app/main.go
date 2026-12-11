@@ -80,6 +80,8 @@ func main() {
 	secretsClient, secretsErr := handleSecretsConfig(cfg)
 	if secretsErr == nil {
 		app.CertStore = secretsClient
+	} else if err = ciraSecretStoreError(cfg, secretsErr); err != nil {
+		log.Fatalf("CIRA certificate setup error: %s", err)
 	}
 
 	if err = setupCIRACertificates(cfg, secretsClient); err != nil {
@@ -196,6 +198,18 @@ func setupURLLogMessage(setupAPIBase, token string, color bool) string {
 
 	return fmt.Sprintf("Setup URL (one-time token expires in 10 minutes): %s%s#%s\n"+
 		"If the setup page asks for a token, enter: %s", setupAPIBase, authsetup.SetupPagePath, token, token)
+}
+
+// ciraSecretStoreError stops CIRA startup when a configured secret store cannot be initialized. Continuing without it
+// would make a root that is only in the secret store look absent, and a new root would be generated. An unset address
+// or token means no secret store is configured, which is allowed.
+func ciraSecretStoreError(cfg *config.Config, err error) error {
+	if err == nil || cfg.DisableCIRA ||
+		errors.Is(err, ErrSecretStoreAddressNotConfigured) || errors.Is(err, ErrSecretStoreTokenNotConfigured) {
+		return nil
+	}
+
+	return fmt.Errorf("the secret store is configured but could not be initialized: %w", err)
 }
 
 func setupCIRACertificates(cfg *config.Config, secretsClient security.Storager) error {
