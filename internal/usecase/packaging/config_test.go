@@ -43,6 +43,17 @@ func deactivateSection(t *testing.T, m map[string]interface{}) map[interface{}]i
 	return deactivate
 }
 
+func sectionOf(t *testing.T, m map[string]interface{}, name string) map[interface{}]interface{} {
+	t.Helper()
+
+	section, ok := m[name].(map[interface{}]interface{})
+	if !ok {
+		t.Fatalf("%s section missing or wrong type: %T", name, m[name])
+	}
+
+	return section
+}
+
 func TestRenderConfigTokenActivateDomain(t *testing.T) {
 	t.Parallel()
 
@@ -257,5 +268,147 @@ func TestRenderConfigEscapesProfileName(t *testing.T) {
 	got := activateSection(t, unmarshalConfig(t, out))["url"]
 	if want := "https://console.example.com/api/v1/admin/profiles/export/My%20Profile?domainName=corp"; got != want {
 		t.Errorf("activate url = %v, want %v", got, want)
+	}
+}
+
+// Discovery points amtinfo --sync at the devices API and needs no profile or domain.
+func TestRenderConfigDiscovery(t *testing.T) {
+	t.Parallel()
+
+	req := dto.PackageRequest{
+		Command: "discovery",
+		Auth:    dto.PackageAuth{Mode: "token"},
+	}
+
+	out, err := renderConfig(req, configInputs{
+		DevicesEndpoint: "https://console.example/api/v1/devices",
+		ExportBase:      "https://console.example",
+		AuthToken:       "tok",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := unmarshalConfig(t, out)
+
+	if got, _ := m["auth-token"].(string); got != "tok" {
+		t.Errorf("auth-token = %q, want %q", got, "tok")
+	}
+
+	amtinfo := sectionOf(t, m, "amtinfo")
+
+	if got, _ := amtinfo["url"].(string); got != "https://console.example/api/v1/devices" {
+		t.Errorf("amtinfo.url = %q, want the devices endpoint", got)
+	}
+
+	if got, _ := amtinfo["sync"].(bool); !got {
+		t.Errorf("amtinfo.sync = %v, want true", amtinfo["sync"])
+	}
+
+	if got, _ := activateSection(t, m)["url"].(string); got != "" {
+		t.Errorf("activate.url = %q, want empty for discovery", got)
+	}
+
+	if got, _ := deactivateSection(t, m)["url"].(string); got != "" {
+		t.Errorf("deactivate.url = %q, want empty for discovery", got)
+	}
+}
+
+// Health check is local: it writes the Console address to probe and never any credentials.
+func TestRenderConfigHealthCheck(t *testing.T) {
+	t.Parallel()
+
+	req := dto.PackageRequest{
+		Command: "healthcheck",
+		Auth:    dto.PackageAuth{Mode: "userpass", Username: "admin", Password: "secret"},
+	}
+
+	out, err := renderConfig(req, configInputs{
+		AuthEndpoint:    "https://console.example:8181/api/v1/authorize",
+		DevicesEndpoint: "https://console.example:8181/api/v1/devices",
+		ExportBase:      "https://console.example:8181",
+		AuthToken:       "must-not-appear",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := unmarshalConfig(t, out)
+
+	// rpc-go refuses to start when auth-endpoint is set without credentials.
+	for _, key := range []string{"auth-token", "auth-username", "auth-password", "auth-endpoint", "devices-endpoint"} {
+		if _, present := m[key]; present {
+			t.Errorf("%s present in a health check config; it must be omitted", key)
+		}
+	}
+
+	if got, _ := sectionOf(t, m, "status")["host"].(string); got != "https://console.example:8181" {
+		t.Errorf("status.host = %q, want the Console base URL", got)
+	}
+
+	amtinfo := sectionOf(t, m, "amtinfo")
+	if got, _ := amtinfo["sync"].(bool); got {
+		t.Errorf("amtinfo.sync = true, want false for health check")
+	}
+}
+
+// The status section only carries a host for health check packages.
+func TestRenderConfigActivateLeavesStatusHostEmpty(t *testing.T) {
+	t.Parallel()
+
+	req := dto.PackageRequest{Command: "activate", Auth: dto.PackageAuth{Mode: "none"}, Profile: "p1"}
+
+	out, err := renderConfig(req, configInputs{ExportBase: "https://console.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := unmarshalConfig(t, out)
+
+	if got, _ := sectionOf(t, m, "status")["host"].(string); got != "" {
+		t.Errorf("status.host = %q, want empty for activate", got)
+	}
+
+	if got, _ := sectionOf(t, m, "amtinfo")["sync"].(bool); got {
+		t.Errorf("amtinfo.sync = true, want false for activate")
+	}
+}
+
+// With Console auth off there is nothing to log in to: rpc-go refuses an
+// auth-endpoint without credentials, and with credentials it tries to log in and
+// fails on Console's empty token. Discovery must carry neither, in any mode.
+func TestRenderConfigDiscoveryAuthDisabledDropsAuth(t *testing.T) {
+	t.Parallel()
+
+	for _, auth := range []dto.PackageAuth{
+		{Mode: "none"},
+		{Mode: "token"},
+		{Mode: "userpass", Username: "admin", Password: "secret"},
+	} {
+		t.Run(auth.Mode, func(t *testing.T) {
+			t.Parallel()
+
+			out, err := renderConfig(dto.PackageRequest{Command: "discovery", Auth: auth}, configInputs{
+				AuthEndpoint:    "https://console.example/api/v1/authorize",
+				DevicesEndpoint: "https://console.example/api/v1/devices",
+				AuthToken:       "must-not-appear",
+				AuthDisabled:    true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			m := unmarshalConfig(t, out)
+
+			for _, key := range []string{"auth-token", "auth-username", "auth-password", "auth-endpoint"} {
+				if _, present := m[key]; present {
+					t.Errorf("%s present for discovery with auth disabled", key)
+				}
+			}
+
+			if got, _ := sectionOf(t, m, "amtinfo")["url"].(string); got != "https://console.example/api/v1/devices" {
+				t.Errorf("amtinfo.url = %q, want the devices endpoint", got)
+			}
+		})
 	}
 }

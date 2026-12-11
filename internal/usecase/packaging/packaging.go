@@ -292,10 +292,12 @@ func (s *Service) buildConfigInputs(req dto.PackageRequest, tenantID string) (co
 		ExportBase:      base,
 		TenantID:        tenantID,
 		SkipCertCheck:   skipCertCheck,
+		AuthDisabled:    s.cfg.Disabled,
 	}
 
-	// With auth disabled the server accepts requests without a token, so none is minted.
-	if req.Auth.Mode == authModeToken && !s.cfg.Disabled {
+	// With auth disabled the server accepts requests without a token, so none is minted;
+	// a health check package carries no credentials at all.
+	if req.Auth.Mode == authModeToken && !s.cfg.Disabled && req.Command != commandHealth {
 		// The OIDC verifier rejects Console-signed tokens.
 		if s.cfg.ClientID != "" {
 			return configInputs{}, ErrTokenModeUnsupported
