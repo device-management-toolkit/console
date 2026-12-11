@@ -59,8 +59,8 @@ func rootStoredCert() storedCert {
 // fixes damaged or missing data, but would be the wrong step (and could overwrite a good store) when the store or
 // the files merely cannot be reached.
 const (
-	hintRestore     = "Restore it from backup"
-	hintStoreAccess = "Fix the secret store connection, or restore it from backup if it is lost"
+	hintRestore     = "Restore the certificate from backup"
+	hintStoreAccess = "Fix the secret store connection, or restore the certificate from backup if it is lost"
 	hintFileAccess  = "Fix access to the certificate files, or restore them from backup if they are lost"
 )
 

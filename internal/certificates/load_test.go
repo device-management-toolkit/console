@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -153,6 +154,68 @@ func TestRoot_UnusableStoredRootStopsStartup(t *testing.T) { //nolint:parallelte
 			assert.Nil(t, cert)
 			assert.Nil(t, key)
 			assert.Empty(t, store.sets)
+		})
+	}
+}
+
+func TestRoot_UnusableErrorCarriesTheHintForItsCause(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	root := testRoot(t)
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) *fakeObjectStore
+		hint  string
+	}{
+		{"secret store read error", func(t *testing.T) *fakeObjectStore {
+			t.Helper()
+
+			store := newFakeStore()
+			store.getErr = errors.New("connection refused")
+
+			return store
+		}, hintStoreAccess},
+		{"certificate file cannot be read", func(t *testing.T) *fakeObjectStore {
+			t.Helper()
+
+			// A directory in place of the certificate file: reading it fails with a *fs.PathError.
+			require.NoError(t, os.Mkdir(RootCertPath, 0o700))
+			require.NoError(t, os.WriteFile(RootKeyPath, []byte("key"), 0o600))
+
+			return nil
+		}, hintFileAccess},
+		{"corrupt pair", func(t *testing.T) *fakeObjectStore {
+			t.Helper()
+
+			require.NoError(t, os.WriteFile(RootCertPath, []byte("garbage"), 0o600))
+			require.NoError(t, os.WriteFile(RootKeyPath, []byte("garbage"), 0o600))
+
+			return nil
+		}, hintRestore},
+		{"incomplete pair", func(t *testing.T) *fakeObjectStore {
+			t.Helper()
+
+			certPEM, _ := certAndKeyToPEM(root.Cert, root.Key)
+			require.NoError(t, os.WriteFile(RootCertPath, []byte(certPEM), 0o600))
+
+			return nil
+		}, hintRestore},
+	}
+
+	for _, tc := range tests { //nolint:paralleltest // uses os.Chdir
+		t.Run(tc.name, func(t *testing.T) {
+			defer setupConfigDir(t)()
+
+			store := tc.setup(t)
+
+			var err error
+			if store == nil {
+				_, _, err = LoadOrGenerateRootCertificateWithVault(nil, false, testCN, "US", "Org", true)
+			} else {
+				_, _, err = LoadOrGenerateRootCertificateWithVault(store, false, testCN, "US", "Org", true)
+			}
+
+			require.ErrorIs(t, err, ErrStoredCertificateUnusable)
+			assert.True(t, strings.HasSuffix(err.Error(), tc.hint), "want hint %q, got: %v", tc.hint, err)
 		})
 	}
 }
