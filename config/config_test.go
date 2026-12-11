@@ -952,3 +952,11 @@ func TestReadEnv_EmptyJWTKeyIsNotRejected(t *testing.T) {
 
 	require.NoError(t, cleanenv.ReadEnv(defaultConfig()))
 }
+
+func TestReadEnv_ConsoleInstanceName(t *testing.T) {
+	t.Setenv("CONSOLE_INSTANCE_NAME", "console-replica-1")
+
+	cfg := defaultConfig()
+	require.NoError(t, cleanenv.ReadEnv(cfg))
+	assert.Equal(t, "console-replica-1", cfg.InstanceName)
+}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/event"
 
 	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/repoerrors"
@@ -352,6 +353,62 @@ func TestDeviceRepo_Update_Matched(t *testing.T) {
 	require.True(t, ok)
 }
 
+func TestDeviceRepo_UpdateFieldsConnectionFields(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		fields        map[string]bool
+		includeOwner  bool
+		includeStatus bool
+	}{
+		{name: "omitted", fields: map[string]bool{"hostname": true}},
+		{name: "explicit owner", fields: map[string]bool{"mpsinstance": true}, includeOwner: true},
+		{name: "explicit status", fields: map[string]bool{"connectionstatus": true}, includeStatus: true},
+		{name: "full update", includeOwner: true, includeStatus: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			commands := make(chan bson.Raw, 1)
+			monitor := &event.CommandMonitor{Started: func(_ context.Context, started *event.CommandStartedEvent) {
+				if started.CommandName == "update" {
+					commands <- append(bson.Raw(nil), started.Command...)
+				}
+			}}
+			db, md := newMockedDB(t, monitor)
+			md.AddResponses(updateResponse(1))
+
+			repo := mongo.NewDeviceRepo(db)
+			updated, err := repo.UpdateFields(context.Background(), &entity.Device{GUID: "g1", TenantID: "t1"}, test.fields)
+			require.NoError(t, err)
+			require.True(t, updated)
+
+			updates, err := (<-commands).Lookup("updates").Array().Values()
+			require.NoError(t, err)
+			require.Len(t, updates, 1)
+			set := updates[0].Document().Lookup("u").Document().Lookup("$set").Document()
+			owner, ownerErr := set.LookupErr("mpsinstance")
+			status, statusErr := set.LookupErr("connectionstatus")
+
+			if test.includeOwner {
+				require.NoError(t, ownerErr)
+				require.Equal(t, "", owner.StringValue())
+			} else {
+				require.Error(t, ownerErr)
+			}
+
+			if test.includeStatus {
+				require.NoError(t, statusErr)
+				require.False(t, status.Boolean())
+			} else {
+				require.Error(t, statusErr)
+			}
+		})
+	}
+}
+
 func TestDeviceRepo_Update_NoMatch(t *testing.T) {
 	t.Parallel()
 
@@ -395,4 +452,145 @@ func TestDeviceRepo_Delete_NoMatch(t *testing.T) {
 	ok, err := repo.Delete(context.Background(), "ghost", "t1")
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+func TestDeviceRepo_SetConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	commands := make(chan bson.Raw, 1)
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, started *event.CommandStartedEvent) {
+		if started.CommandName == "update" {
+			commands <- append(bson.Raw(nil), started.Command...)
+		}
+	}}
+	db, md := newMockedDB(t, monitor)
+	md.AddResponses(updateResponse(1))
+
+	repo := mongo.NewDeviceRepo(db)
+	require.NoError(t, repo.SetConnectionInstance(context.Background(), "guid1", "console-1"))
+
+	updates, err := (<-commands).Lookup("updates").Array().Values()
+	require.NoError(t, err)
+	require.Len(t, updates, 1)
+	update := updates[0].Document()
+	require.Equal(t, "guid1", update.Lookup("q").Document().Lookup("guid").StringValue())
+	fields := update.Lookup("u").Document().Lookup("$set").Document()
+	require.Equal(t, "console-1", fields.Lookup("mpsinstance").StringValue())
+	require.True(t, fields.Lookup("connectionstatus").Boolean())
+}
+
+func TestDeviceRepo_SetConnectionInstanceMissingDevice(t *testing.T) {
+	t.Parallel()
+
+	db, md := newMockedDB(t)
+	md.AddResponses(updateResponse(0))
+
+	repo := mongo.NewDeviceRepo(db)
+
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "missing-device", "console-1"))
+}
+
+func TestDeviceRepo_ClearConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	commands := make(chan bson.Raw, 1)
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, started *event.CommandStartedEvent) {
+		if started.CommandName == "update" {
+			commands <- append(bson.Raw(nil), started.Command...)
+		}
+	}}
+	db, md := newMockedDB(t, monitor)
+	md.AddResponses(updateResponse(1))
+
+	repo := mongo.NewDeviceRepo(db)
+	require.NoError(t, repo.ClearConnectionInstance(context.Background(), "guid1", "console-1"))
+
+	updates, err := (<-commands).Lookup("updates").Array().Values()
+	require.NoError(t, err)
+	require.Len(t, updates, 1)
+	update := updates[0].Document()
+	filter := update.Lookup("q").Document()
+	require.Equal(t, "guid1", filter.Lookup("guid").StringValue())
+	require.Equal(t, "console-1", filter.Lookup("mpsinstance").StringValue())
+	fields := update.Lookup("u").Document().Lookup("$set").Document()
+	require.Equal(t, bson.TypeNull, fields.Lookup("mpsinstance").Type)
+	require.False(t, fields.Lookup("connectionstatus").Boolean())
+}
+
+func TestDeviceRepo_ClearInstanceStatus(t *testing.T) {
+	t.Parallel()
+
+	commands := make(chan bson.Raw, 1)
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, started *event.CommandStartedEvent) {
+		if started.CommandName == "update" {
+			commands <- append(bson.Raw(nil), started.Command...)
+		}
+	}}
+	db, md := newMockedDB(t, monitor)
+	md.AddResponses(updateResponse(2))
+
+	repo := mongo.NewDeviceRepo(db)
+	require.NoError(t, repo.ClearInstanceStatus(context.Background(), "console-1"))
+
+	updates, err := (<-commands).Lookup("updates").Array().Values()
+	require.NoError(t, err)
+	require.Len(t, updates, 1)
+	update := updates[0].Document()
+	require.Equal(t, "console-1", update.Lookup("q").Document().Lookup("mpsinstance").StringValue())
+	require.True(t, update.Lookup("multi").Boolean())
+	fields := update.Lookup("u").Document().Lookup("$set").Document()
+	require.Equal(t, bson.TypeNull, fields.Lookup("mpsinstance").Type)
+	require.False(t, fields.Lookup("connectionstatus").Boolean())
+}
+
+func TestDeviceRepo_ConnectionInstanceErrors(t *testing.T) {
+	t.Parallel()
+
+	db, md := newMockedDB(t)
+	repo := mongo.NewDeviceRepo(db)
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "bad guid", "console-1"))
+	require.Error(t, repo.ClearConnectionInstance(context.Background(), "bad guid", "console-1"))
+
+	md.AddResponses(commandErrorResponse(), commandErrorResponse(), commandErrorResponse())
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "guid1", "console-1"))
+	require.Error(t, repo.ClearConnectionInstance(context.Background(), "guid1", "console-1"))
+	require.Error(t, repo.ClearInstanceStatus(context.Background(), "console-1"))
+}
+
+func TestDeviceRepo_CertificateUpdatePreservesLifecycleCommand(t *testing.T) {
+	t.Parallel()
+
+	commands := make(chan bson.Raw, 1)
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, started *event.CommandStartedEvent) {
+		if started.CommandName == "update" {
+			commands <- append(bson.Raw(nil), started.Command...)
+		}
+	}}
+	db, md := newMockedDB(t, monitor)
+	md.AddResponses(updateResponse(1))
+
+	repo := mongo.NewDeviceRepo(db)
+	certHash := "new-cert"
+	device := &entity.Device{
+		GUID:             "guid1",
+		TenantID:         "tenant1",
+		MPSInstance:      "console-old",
+		ConnectionStatus: false,
+		CertHash:         &certHash,
+	}
+
+	updated, err := repo.UpdateFields(context.Background(), device, map[string]bool{"certhash": true})
+	require.NoError(t, err)
+	require.True(t, updated)
+
+	updates, err := (<-commands).Lookup("updates").Array().Values()
+	require.NoError(t, err)
+	require.Len(t, updates, 1)
+	set := updates[0].Document().Lookup("u").Document().Lookup("$set").Document()
+	require.Equal(t, "new-cert", set.Lookup("certhash").StringValue())
+	_, ownerErr := set.LookupErr("mpsinstance")
+	_, statusErr := set.LookupErr("connectionstatus")
+
+	require.Error(t, ownerErr)
+	require.Error(t, statusErr)
 }

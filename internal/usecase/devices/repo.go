@@ -247,6 +247,33 @@ func (uc *UseCase) UpdateConnectionStatus(ctx context.Context, guid string, stat
 	return nil
 }
 
+func (uc *UseCase) SetConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	err := uc.repo.SetConnectionInstance(ctx, strings.ToLower(guid), instanceName)
+	if err != nil {
+		return ErrDatabase.Wrap("SetConnectionInstance", "uc.repo.SetConnectionInstance", err)
+	}
+
+	return nil
+}
+
+func (uc *UseCase) ClearConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	err := uc.repo.ClearConnectionInstance(ctx, strings.ToLower(guid), instanceName)
+	if err != nil {
+		return ErrDatabase.Wrap("ClearConnectionInstance", "uc.repo.ClearConnectionInstance", err)
+	}
+
+	return nil
+}
+
+func (uc *UseCase) ClearInstanceStatus(ctx context.Context, instanceName string) error {
+	err := uc.repo.ClearInstanceStatus(ctx, instanceName)
+	if err != nil {
+		return ErrDatabase.Wrap("ClearInstanceStatus", "uc.repo.ClearInstanceStatus", err)
+	}
+
+	return nil
+}
+
 func (uc *UseCase) UpdateLastSeen(ctx context.Context, guid string) error {
 	err := uc.repo.UpdateLastSeen(ctx, strings.ToLower(guid))
 	if err != nil {
@@ -287,7 +314,13 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]
 		return nil, err
 	}
 
-	updated, err := uc.repo.Update(ctx, d1)
+	var updated bool
+	if fields == nil {
+		updated, err = uc.repo.Update(ctx, d1)
+	} else {
+		updated, err = uc.repo.UpdateFields(ctx, d1, fields)
+	}
+
 	if err != nil {
 		return nil, ErrDatabase.Wrap("Update", "uc.repo.Update", err)
 	}
