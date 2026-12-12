@@ -19,6 +19,8 @@ const (
 )
 
 const (
+	opAnd    = "$and"
+	opEq     = "$eq"
 	opSet    = "$set"
 	opRegex  = "$regex"
 	opExists = "$exists"

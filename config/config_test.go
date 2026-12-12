@@ -135,6 +135,7 @@ func TestNewConfig_EnvVars(t *testing.T) {
 	os.Setenv("DB_POOL_MAX", "10")
 	os.Setenv("DB_URL", "postgres://user:password@localhost:5432/testdb")
 	os.Setenv("HTTP_TLS_ENABLED", "false")
+	t.Setenv("DB_MONGO_MIGRATION_TIMEOUT", "12m")
 	t.Setenv("AUTH_JWT_KEY", "test-jwt-key-for-env-testing")
 
 	defer clearEnv() // Ensure environment variables are cleared after test
@@ -148,6 +149,7 @@ func TestNewConfig_EnvVars(t *testing.T) {
 	assert.Equal(t, "9090", cfg.Port)
 	assert.Equal(t, "debug", cfg.Level)
 	assert.Equal(t, 10, cfg.PoolMax)
+	assert.Equal(t, 12*time.Minute, cfg.MongoMigrationTimeout)
 	assert.Equal(t, "postgres://user:password@localhost:5432/testdb", cfg.DB.URL)
 	assert.Equal(t, false, cfg.TLS.Enabled)
 }

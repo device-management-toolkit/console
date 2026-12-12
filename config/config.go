@@ -45,6 +45,9 @@ const (
 	secretBackendConfig = "config"
 )
 
+// DefaultMongoMigrationTimeout bounds index creation and migrations after MongoDB connects.
+const DefaultMongoMigrationTimeout = 10 * time.Minute
+
 // DefaultSessionCookieName names the HttpOnly cookie holding the session JWT.
 const DefaultSessionCookieName = "console_session"
 
@@ -118,9 +121,10 @@ type (
 	// Provider selects the backend: "postgres", "sqlite" (default), or "mongo".
 	// See internal/app/repos.go for the per-provider rules around DB_URL.
 	DB struct {
-		Provider string `yaml:"provider" env:"DB_PROVIDER"`
-		PoolMax  int    `env-required:"true" yaml:"pool_max" env:"DB_POOL_MAX"`
-		URL      string `env:"DB_URL"`
+		Provider              string        `yaml:"provider" env:"DB_PROVIDER"`
+		PoolMax               int           `env-required:"true" yaml:"pool_max" env:"DB_POOL_MAX"`
+		URL                   string        `env:"DB_URL"`
+		MongoMigrationTimeout time.Duration `yaml:"mongo_migration_timeout,omitempty" env:"DB_MONGO_MIGRATION_TIMEOUT"`
 	}
 
 	// EA -.
@@ -267,9 +271,9 @@ func defaultConfig() *Config {
 			RequireHTTPS: false,
 		},
 		DB: DB{
-			Provider: "sqlite",
-			PoolMax:  2,
-			URL:      "",
+			Provider:              "sqlite",
+			PoolMax:               2,
+			MongoMigrationTimeout: DefaultMongoMigrationTimeout,
 		},
 		EA: EA{
 			URL:      "http://localhost:8000",

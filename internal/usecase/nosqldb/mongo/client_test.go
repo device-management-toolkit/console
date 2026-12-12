@@ -11,14 +11,25 @@ import (
 )
 
 // Connect is exercised end-to-end by the api-test workflow's build-mongo job
-// (real container, real ping, real ensureIndexes). Here we only cover the
+// (real container and real ping). Here we only cover the
 // purely in-process input validation that runs before any I/O — the empty
 // URI guard.
 func TestConnect_RejectsEmptyURI(t *testing.T) {
 	t.Parallel()
 
-	client, db, err := mongo.Connect(context.Background(), "", logger.New("error"))
+	client, db, err := mongo.Connect(context.Background(), "")
 	require.Error(t, err)
 	require.Nil(t, client)
 	require.Nil(t, db)
+}
+
+func TestInitializeHonorsMigrationCancellation(t *testing.T) {
+	t.Parallel()
+
+	db, _ := newMockedDB(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := mongo.Initialize(ctx, db, logger.New("error"))
+	require.ErrorIs(t, err, context.Canceled)
 }

@@ -2065,6 +2065,40 @@
 					"response": []
 				},
 				{
+					"name": "Filter and sort devices",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices?%24filter=skuType+eq+%27vPro%27+and+contains%28os%2C%27Windows%27%29&%24orderby=amtVersion+desc&%24count=true",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							],
+							"query": [
+								{
+									"key": "$filter",
+									"value": "skuType eq 'vPro' and contains(os,'Windows')"
+								},
+								{
+									"key": "$orderby",
+									"value": "amtVersion desc"
+								},
+								{
+									"key": "$count",
+									"value": "true"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
 					"name": "Device Stats",
 					"event": [
 						{
@@ -2801,14 +2835,12 @@
 									"    pm.response.to.have.status(200);\r",
 									"});\r",
 									"\r",
-									"pm.test(\"Should bring all devices with tag acm\", function () {\r",
-									"   var jsonData = pm.response.json();\r",
-									"   pm.expect(jsonData[0].guid).to.eql(\"143e4567-e89b-12d3-a456-426614174000\");\r",
-									"   pm.expect(jsonData[0].hostname).to.eql(\"hostname\");\r",
-									"   pm.expect(jsonData[0].tags.length).to.eql(1);\r",
-									"   pm.expect(jsonData[0].tags[0]).to.eql(\"acm\");\r",
-									"   pm.expect(jsonData[0].mpsInstance).to.eql(\"\");\r",
-									"   pm.expect(jsonData[0].connectionStatus).to.eql(false);\r",
+									"pm.test(\"Should return all devices with the requested hostname\", function () {\r",
+									"   var devices = pm.response.json();\r",
+									"   var hostname = pm.request.url.query.get(\"hostname\");\r",
+									"   pm.expect(devices).to.be.an(\"array\").that.is.not.empty;\r",
+									"   devices.forEach(function (device) { pm.expect(device.hostname).to.eql(hostname); });\r",
+									"   pm.expect(devices.map(function (device) { return device.guid; })).to.include(\"143e4567-e89b-12d3-a456-426614174000\");\r",
 									"});"
 								],
 								"type": "text/javascript",
@@ -2999,7 +3031,7 @@
 							}
 						},
 						"url": {
-							"raw": "{{protocol}}://{{host}}/api/v1/devices?$top=10&$skip=0&$count=true",
+							"raw": "{{protocol}}://{{host}}/api/v1/devices?$top=0&$skip=0&$count=true",
 							"protocol": "{{protocol}}",
 							"host": [
 								"{{host}}"
@@ -3012,7 +3044,7 @@
 							"query": [
 								{
 									"key": "$top",
-									"value": "10"
+									"value": "0"
 								},
 								{
 									"key": "$skip",

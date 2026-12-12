@@ -343,3 +343,14 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, erro
 
 	return d2, nil
 }
+
+func (uc *UseCase) ListDevices(ctx context.Context, tenantID string, query entity.DeviceListQuery) ([]dto.Device, int, error) {
+	rows, count, err := uc.repo.ListDevices(ctx, tenantID, query)
+	if err != nil {
+		return nil, 0, ErrDatabase.Wrap("ListDevices", "uc.repo.ListDevices", err)
+	}
+
+	devices, err := uc.entitiesToDTOs(rows)
+
+	return devices, count, err
+}

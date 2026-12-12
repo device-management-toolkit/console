@@ -25,25 +25,26 @@ type deviceFilter struct {
 }
 
 type deviceUpdateFields struct {
-	GUID             string  `bson:"guid"`
-	Hostname         string  `bson:"hostname"`
-	Tags             string  `bson:"tags"`
-	MPSInstance      string  `bson:"mpsinstance"`
-	ConnectionStatus bool    `bson:"connectionstatus"`
-	MPSUsername      string  `bson:"mpsusername"`
-	TenantID         string  `bson:"tenantid"`
-	FriendlyName     string  `bson:"friendlyname"`
-	DNSSuffix        string  `bson:"dnssuffix"`
-	DeviceInfo       string  `bson:"deviceinfo"`
-	Username         string  `bson:"username"`
-	Password         string  `bson:"password"`
-	MPSPassword      *string `bson:"mpspassword"`
-	MEBXPassword     *string `bson:"mebxpassword"`
-	UseTLS           bool    `bson:"usetls"`
-	AllowSelfSigned  bool    `bson:"allowselfsigned"`
-	CertHash         *string `bson:"certhash"`
-	CurrentMode      string  `bson:"currentmode"`
-	Discovered       *bool   `bson:"discovered"`
+	Inventory        map[string]any `bson:",inline"`
+	GUID             string         `bson:"guid"`
+	Hostname         string         `bson:"hostname"`
+	Tags             string         `bson:"tags"`
+	MPSInstance      string         `bson:"mpsinstance"`
+	ConnectionStatus bool           `bson:"connectionstatus"`
+	MPSUsername      string         `bson:"mpsusername"`
+	TenantID         string         `bson:"tenantid"`
+	FriendlyName     string         `bson:"friendlyname"`
+	DNSSuffix        string         `bson:"dnssuffix"`
+	DeviceInfo       string         `bson:"deviceinfo"`
+	Username         string         `bson:"username"`
+	Password         string         `bson:"password"`
+	MPSPassword      *string        `bson:"mpspassword"`
+	MEBXPassword     *string        `bson:"mebxpassword"`
+	UseTLS           bool           `bson:"usetls"`
+	AllowSelfSigned  bool           `bson:"allowselfsigned"`
+	CertHash         *string        `bson:"certhash"`
+	CurrentMode      string         `bson:"currentmode"`
+	Discovered       *bool          `bson:"discovered"`
 }
 
 type deviceUpdateDocument struct {
@@ -261,6 +262,7 @@ func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error)
 		ctx,
 		deviceFilter{GUID: d.GUID, TenantID: d.TenantID},
 		deviceUpdateDocument{Set: deviceUpdateFields{
+			Inventory:        entity.DeviceListFields(d),
 			GUID:             d.GUID,
 			Hostname:         d.Hostname,
 			Tags:             d.Tags,
@@ -337,7 +339,10 @@ func (r *DeviceRepo) Insert(ctx context.Context, d *entity.Device) (string, erro
 		return "", errDeviceDatabase.Wrap("Insert", "validate", nil)
 	}
 
-	_, err := r.col.InsertOne(ctx, d)
+	_, err := r.col.InsertOne(ctx, struct {
+		*entity.Device `bson:",inline"`
+		Inventory      map[string]any `bson:",inline"`
+	}{Device: d, Inventory: entity.DeviceListFields(d)})
 	if err != nil {
 		if isDuplicateKey(err) {
 			return "", errDeviceNotUnique.Wrap(err.Error())
@@ -359,7 +364,7 @@ func (r *DeviceRepo) GetByColumn(ctx context.Context, columnName, queryValue, te
 
 	// Allowlist — columnName becomes a bson.M key; unbounded would let callers query any field.
 	switch field {
-	case "hostname", "friendlyname", "tags":
+	case deviceHostnameField, deviceFriendlyNameField, "tags":
 	default:
 		return []entity.Device{}, nil
 	}
