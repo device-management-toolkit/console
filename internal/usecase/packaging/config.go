@@ -30,8 +30,10 @@ type configFile struct {
 	JSON          bool   `yaml:"json"`
 	Verbose       bool   `yaml:"verbose"`
 	SkipCertCheck bool   `yaml:"skip-cert-check"`
-	LMSAddress    string `yaml:"lmsaddress"`
-	LMSPort       string `yaml:"lmsport"`
+	// Skips verifying AMT's own TLS certificate; the operator's choice.
+	SkipAMTCertCheck bool   `yaml:"skip-amt-cert-check"`
+	LMSAddress       string `yaml:"lmsaddress"`
+	LMSPort          string `yaml:"lmsport"`
 	// rpc-go resolves config keys by flag name: --tenantid and --password.
 	TenantID    string `yaml:"tenantid"`
 	AMTPassword string `yaml:"password"`
@@ -115,7 +117,7 @@ type configInputs struct {
 	ExportBase      string // server base URL: activate profile export, health check probe
 	AuthToken       string // non-empty when auth mode == token
 	TenantID        string // tenant the package is scoped to; empty is the default tenant
-	SkipCertCheck   bool   // server presents a self-signed cert rpc-go cannot chain
+	SkipCertCheck   bool   // Console's cert would fail rpc-go's TLS checks
 	AuthDisabled    bool   // Console auth is off, so there is nothing to log in to
 }
 
@@ -129,6 +131,7 @@ func renderConfig(req dto.PackageRequest, in configInputs) ([]byte, error) {
 	cfg.DevicesEndpoint = in.DevicesEndpoint
 	cfg.TenantID = in.TenantID
 	cfg.SkipCertCheck = in.SkipCertCheck
+	cfg.SkipAMTCertCheck = req.SkipAMTCertCheck
 
 	// Mode "none" writes no credentials; the operator supplies them on the device.
 	switch req.Auth.Mode {
