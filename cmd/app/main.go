@@ -28,7 +28,13 @@ var (
 	ErrSecretStoreAddressNotConfigured = errors.New("secret store address not configured")
 	ErrSecretStoreTokenNotConfigured   = errors.New("secret store token not configured")
 	ErrPasswordLengthTooShort          = errors.New("requested password length is below the minimum")
+	ErrEncryptionKeyMismatch           = errors.New("local encryption key differs from secret store key")
 )
+
+type encryptionKeyStore interface {
+	security.Storager
+	GetOrCreateKeyValue(key, value string) (string, error)
+}
 
 // adminPasswordLength is the length of generated admin passwords.
 const adminPasswordLength = 16
@@ -78,6 +84,10 @@ func main() {
 
 	// Initialize certificate store (Vault) for MPS and domain certificates
 	secretsClient, secretsErr := handleSecretsConfig(cfg)
+	if err = validateEncryptionKeySecretStore(cfg, secretsErr); err != nil {
+		log.Fatalf("Encryption key setup failed: %v", err)
+	}
+
 	if secretsErr == nil {
 		app.CertStore = secretsClient
 	}
@@ -88,7 +98,10 @@ func main() {
 
 	l := logger.New(cfg.Level)
 
-	handleEncryptionKey(cfg, secretsClient)
+	if err = handleEncryptionKey(cfg, secretsClient); err != nil {
+		log.Fatalf("Encryption key setup failed: %v", err)
+	}
+
 	setupManager := handleAdminCredentials(cfg)
 
 	setup, err := prepareSetupListener(cfg, setupManager)
@@ -228,7 +241,7 @@ func handleDebugMode(cfg *config.Config, l logger.Interface) {
 	}
 }
 
-func handleSecretsConfig(cfg *config.Config) (security.Storager, error) {
+func handleSecretsConfig(cfg *config.Config) (encryptionKeyStore, error) {
 	if cfg.Address == "" {
 		return nil, ErrSecretStoreAddressNotConfigured
 	}
@@ -249,39 +262,78 @@ func handleSecretsConfig(cfg *config.Config) (security.Storager, error) {
 	return secretsClient, nil
 }
 
-func handleEncryptionKey(cfg *config.Config, remoteStorage security.Storager) {
+func validateEncryptionKeySecretStore(cfg *config.Config, err error) error {
+	if err == nil || cfg.EncryptionKey != "" {
+		return nil
+	}
+
+	// Address/token missing means Vault is not in use; fall back to the local keyring.
+	if errors.Is(err, ErrSecretStoreAddressNotConfigured) || errors.Is(err, ErrSecretStoreTokenNotConfigured) {
+		return nil
+	}
+
+	return fmt.Errorf("configure encryption key secret store: %w", err)
+}
+
+func handleEncryptionKey(cfg *config.Config, remoteStorage encryptionKeyStore) error {
 	// If encryption key is already provided via config/env, use it and sync it to Vault
 	if cfg.EncryptionKey != "" {
 		log.Println("Encryption key loaded from environment")
 		syncKeyToRemote(cfg.EncryptionKey, remoteStorage)
 
-		return
+		return nil
 	}
-
-	toolkitCrypto := security.Crypto{}
 
 	// Try remote storage first
-	if done := tryRemoteStorage(cfg, remoteStorage); done {
+	done, err := tryRemoteStorage(cfg, remoteStorage)
+	if err != nil {
+		return err
+	}
+
+	if done {
 		checkStoredEncryptionKey(cfg.EncryptionKey, "secret store")
 
-		return
+		return nil
 	}
 
-	// Try local keyring storage
 	localStorage := security.NewKeyRingStorage("device-management-toolkit")
 
-	if done := tryLocalStorage(cfg, localStorage, remoteStorage); done {
+	return initializeLocalEncryptionKey(cfg, remoteStorage, localStorage, func() string {
+		return handleKeyNotFound(security.Crypto{}, remoteStorage, localStorage)
+	})
+}
+
+func initializeLocalEncryptionKey(cfg *config.Config, remoteStorage encryptionKeyStore, localStorage security.Storager, generate func() string) error {
+	if done := tryLocalStorage(cfg, localStorage); done {
 		checkStoredEncryptionKey(cfg.EncryptionKey, "local keyring")
 
-		return
+		if remoteStorage == nil {
+			return nil
+		}
+
+		stored, err := getOrCreateRemoteKey(remoteStorage, cfg.EncryptionKey)
+		if err != nil {
+			return fmt.Errorf("sync local encryption key: %w", err)
+		}
+
+		if stored != cfg.EncryptionKey {
+			return ErrEncryptionKeyMismatch
+		}
+
+		return nil
 	}
 
-	// Key not found anywhere, generate a new one
-	cfg.EncryptionKey = handleKeyNotFound(toolkitCrypto, remoteStorage, localStorage)
+	key := generate()
 
-	if err := saveEncryptionKey(cfg.EncryptionKey, remoteStorage, localStorage); err != nil {
-		log.Printf("Warning: Failed to save encryption key: %v", err)
+	key, source, err := saveEncryptionKey(key, remoteStorage, localStorage)
+	if err != nil {
+		return fmt.Errorf("save generated encryption key: %w", err)
 	}
+
+	checkStoredEncryptionKey(key, source)
+	cfg.EncryptionKey = key
+
+	return nil
 }
 
 // checkStoredEncryptionKey validates a key that came out of the secret store or
@@ -317,36 +369,33 @@ func checkStoredEncryptionKey(key, source string) {
 	)
 }
 
-// tryRemoteStorage attempts to store/retrieve the encryption key from remote storage.
-func tryRemoteStorage(cfg *config.Config, remoteStorage security.Storager) bool {
+func tryRemoteStorage(cfg *config.Config, remoteStorage security.Storager) (bool, error) {
 	if remoteStorage == nil {
-		return false
+		return false, nil
 	}
 
-	if cfg.EncryptionKey != "" {
-		// Store static key in secret store (not recommended)
-		if err := remoteStorage.SetKeyValue("default-security-key", cfg.EncryptionKey); err == nil {
-			log.Println("Encryption key stored in secret store")
-
-			return true
+	key, err := remoteStorage.GetKeyValue("default-security-key")
+	if err != nil {
+		if isMissingSecret(err) {
+			return false, nil
 		}
-	} else {
-		// Retrieve from secret store
-		key, err := remoteStorage.GetKeyValue("default-security-key")
-		if err == nil {
-			cfg.EncryptionKey = key
 
-			log.Println("Encryption key loaded from secret store")
-
-			return true
-		}
+		return false, fmt.Errorf("read encryption key from secret store: %w", err)
 	}
 
-	return false
+	cfg.EncryptionKey = key
+
+	log.Println("Encryption key loaded from secret store")
+
+	return true, nil
+}
+
+func isMissingSecret(err error) bool {
+	return errors.Is(err, security.ErrKeyNotFound) || errors.Is(err, secrets.ErrSecretNotFound) || errors.Is(err, secrets.ErrKeyNotFound)
 }
 
 // tryLocalStorage attempts to store/retrieve the encryption key from local keyring.
-func tryLocalStorage(cfg *config.Config, localStorage, remoteStorage security.Storager) bool {
+func tryLocalStorage(cfg *config.Config, localStorage security.Storager) bool {
 	var err error
 
 	if cfg.EncryptionKey != "" {
@@ -360,7 +409,6 @@ func tryLocalStorage(cfg *config.Config, localStorage, remoteStorage security.St
 		cfg.EncryptionKey, err = localStorage.GetKeyValue("default-security-key")
 		if err == nil {
 			log.Println("Encryption key loaded from local keyring")
-			syncKeyToRemote(cfg.EncryptionKey, remoteStorage)
 
 			return true
 		}
@@ -383,49 +431,42 @@ func tryLocalStorage(cfg *config.Config, localStorage, remoteStorage security.St
 // key already stored: no write needed. A different key already stored: warn and
 // leave it as is - every password in the database is encrypted with that key, and
 // overwriting it would make all of them permanently undecryptable.
-func syncKeyToRemote(key string, remoteStorage security.Storager) {
+func syncKeyToRemote(key string, remoteStorage encryptionKeyStore) {
 	if remoteStorage == nil {
 		return
 	}
 
-	stored, err := remoteStorage.GetKeyValue("default-security-key")
-	if err == nil && stored == key {
+	stored, err := getOrCreateRemoteKey(remoteStorage, key)
+	if err != nil {
+		log.Printf("Warning: Failed to sync key to secret store: %v", err)
+
 		return
 	}
 
-	if err == nil && stored != key {
+	if stored != key {
 		log.Printf("Warning: encryption key in the secret store differs from the configured one.")
-
-		return
-	}
-
-	if setErr := remoteStorage.SetKeyValue("default-security-key", key); setErr != nil {
-		log.Printf("Warning: Failed to sync key to secret store: %v", setErr)
-	} else {
-		log.Println("Encryption key synced to secret store")
 	}
 }
 
-func saveEncryptionKey(key string, remoteStorage, localStorage security.Storager) error {
+func getOrCreateRemoteKey(remoteStorage encryptionKeyStore, key string) (string, error) {
+	return remoteStorage.GetOrCreateKeyValue("default-security-key", key)
+}
+
+func saveEncryptionKey(key string, remoteStorage encryptionKeyStore, localStorage security.Storager) (savedKey, source string, err error) {
 	if remoteStorage != nil {
-		err := remoteStorage.SetKeyValue("default-security-key", key)
-		if err == nil {
-			log.Println("Encryption key saved to secret store")
+		stored, err := getOrCreateRemoteKey(remoteStorage, key)
 
-			return nil
-		}
-
-		return err
+		return stored, "secret store", err
 	}
 
-	err := localStorage.SetKeyValue("default-security-key", key)
+	err = localStorage.SetKeyValue("default-security-key", key)
 	if err == nil {
 		log.Println("Encryption key saved to local keyring")
 
-		return nil
+		return key, "local keyring", nil
 	}
 
-	return err
+	return "", "", err
 }
 
 func handleKeyNotFound(toolkitCrypto security.Crypto, _, _ security.Storager) string {

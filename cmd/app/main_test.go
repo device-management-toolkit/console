@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"github.com/device-management-toolkit/console/internal/certificates"
 	"github.com/device-management-toolkit/console/pkg/logger"
 	"github.com/device-management-toolkit/console/pkg/secrets"
+	vault "github.com/device-management-toolkit/console/pkg/secrets/vault"
 )
 
 type mockCredentialStore struct {
@@ -98,6 +100,23 @@ func (m *mockCredentialStore) SetKeyValue(key, value string) error {
 	m.values[key] = value
 
 	return nil
+}
+
+func (m *mockCredentialStore) GetOrCreateKeyValue(key, value string) (string, error) {
+	stored, err := m.GetKeyValue(key)
+	if err == nil {
+		return stored, nil
+	}
+
+	if !isMissingSecret(err) {
+		return "", err
+	}
+
+	if err := m.SetKeyValue(key, value); err != nil {
+		return "", err
+	}
+
+	return value, nil
 }
 
 func (m *mockCredentialStore) DeleteKeyValue(key string) error {
@@ -261,7 +280,7 @@ func TestHandleEncryptionKey_EnvKeySyncsToVault(t *testing.T) {
 	store := &mockCredentialStore{}
 	cfg := &config.Config{App: config.App{EncryptionKey: key}}
 
-	handleEncryptionKey(cfg, store)
+	require.NoError(t, handleEncryptionKey(cfg, store))
 
 	assert.Equal(t, key, cfg.EncryptionKey)
 	assert.Equal(t, key, store.values["default-security-key"])
@@ -274,7 +293,7 @@ func TestHandleEncryptionKey_EnvKeyNoVaultConfigured(t *testing.T) {
 
 	cfg := &config.Config{App: config.App{EncryptionKey: "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"}}
 
-	handleEncryptionKey(cfg, nil)
+	require.NoError(t, handleEncryptionKey(cfg, nil))
 
 	assert.Equal(t, "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL", cfg.EncryptionKey)
 }
@@ -296,7 +315,7 @@ func TestHandleEncryptionKey_EnvKeyMatchesStored(t *testing.T) { //nolint:parall
 	}
 	cfg := &config.Config{App: config.App{EncryptionKey: key}}
 
-	handleEncryptionKey(cfg, store)
+	require.NoError(t, handleEncryptionKey(cfg, store))
 
 	assert.Equal(t, key, store.values["default-security-key"])
 	assert.NotContains(t, out.String(), "Failed to sync")
@@ -315,7 +334,7 @@ func TestHandleEncryptionKey_EnvKeyDiffersFromStored(t *testing.T) { //nolint:pa
 	store := &mockCredentialStore{values: map[string]string{"default-security-key": "stored-key"}}
 	cfg := &config.Config{App: config.App{EncryptionKey: "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"}}
 
-	handleEncryptionKey(cfg, store)
+	require.NoError(t, handleEncryptionKey(cfg, store))
 
 	assert.Equal(t, "stored-key", store.values["default-security-key"], "stored key must not be overwritten")
 	assert.Contains(t, out.String(), "differs from the configured one")
@@ -335,10 +354,346 @@ func TestHandleEncryptionKey_VaultWriteFailureWarnsAndContinues(t *testing.T) { 
 	store := &mockCredentialStore{errMap: map[string]error{"default-security-key:set": errors.New("sealed")}}
 	cfg := &config.Config{App: config.App{EncryptionKey: key}}
 
-	handleEncryptionKey(cfg, store)
+	require.NoError(t, handleEncryptionKey(cfg, store))
 
 	assert.Equal(t, key, cfg.EncryptionKey, "startup must continue with the configured key")
 	assert.Contains(t, out.String(), "Failed to sync key to secret store")
+}
+
+func TestRemoteEncryptionKeyRead(t *testing.T) {
+	t.Parallel()
+
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	readErr := errors.New("secret store unavailable")
+	tests := []struct {
+		name      string
+		store     *mockCredentialStore
+		wantFound bool
+		wantError error
+	}{
+		{name: "found", store: &mockCredentialStore{values: map[string]string{"default-security-key": key}}, wantFound: true},
+		{name: "missing key", store: &mockCredentialStore{errMap: map[string]error{"default-security-key": vault.ErrKeyNotFound}}},
+		{name: "missing secret", store: &mockCredentialStore{errMap: map[string]error{"default-security-key": vault.ErrSecretNotFound}}},
+		{name: "missing generic key", store: &mockCredentialStore{}},
+		{name: "unavailable", store: &mockCredentialStore{errMap: map[string]error{"default-security-key": readErr}}, wantError: readErr},
+		{name: "malformed secret", store: &mockCredentialStore{errMap: map[string]error{"default-security-key": vault.ErrUnexpectedDataFormat}}, wantError: vault.ErrUnexpectedDataFormat},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &config.Config{}
+
+			found, err := tryRemoteStorage(cfg, tt.store)
+			if tt.wantError != nil {
+				require.ErrorIs(t, err, tt.wantError)
+				require.ErrorIs(t, handleEncryptionKey(&config.Config{}, tt.store), tt.wantError)
+			} else {
+				require.NoError(t, err)
+			}
+
+			assert.Equal(t, tt.wantFound, found)
+
+			if tt.wantFound {
+				assert.Equal(t, key, cfg.EncryptionKey)
+			} else {
+				assert.Empty(t, cfg.EncryptionKey)
+			}
+		})
+	}
+}
+
+func TestHandleSecretsConfig(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		address    string
+		token      string
+		wantError  error
+		wantFailed bool
+	}{
+		{
+			name:       "missing address",
+			token:      "test-token",
+			wantError:  ErrSecretStoreAddressNotConfigured,
+			wantFailed: true,
+		},
+		{
+			name:       "missing token",
+			address:    "http://127.0.0.1:8200",
+			wantError:  ErrSecretStoreTokenNotConfigured,
+			wantFailed: true,
+		},
+		{
+			name:       "invalid address",
+			address:    "://invalid",
+			token:      "test-token",
+			wantFailed: true,
+		},
+		{
+			name:    "valid configuration",
+			address: "http://127.0.0.1:8200",
+			token:   "test-token",
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &config.Config{Secrets: config.Secrets{Address: tt.address, Token: tt.token}}
+
+			client, err := handleSecretsConfig(cfg)
+			if tt.wantFailed {
+				require.Error(t, err)
+				require.Nil(t, client)
+
+				if tt.wantError != nil {
+					require.ErrorIs(t, err, tt.wantError)
+				}
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, client)
+			assert.Implements(t, (*encryptionKeyStore)(nil), client)
+		})
+	}
+}
+
+func TestValidateEncryptionKeySecretStore(t *testing.T) {
+	t.Parallel()
+
+	storeErr := errors.New("secret store setup failed")
+	tests := []struct {
+		name      string
+		cfg       *config.Config
+		err       error
+		wantError bool
+	}{
+		{name: "missing address and token", cfg: &config.Config{}, err: ErrSecretStoreAddressNotConfigured},
+		{name: "missing address", cfg: &config.Config{Secrets: config.Secrets{Token: "token"}}, err: ErrSecretStoreAddressNotConfigured},
+		{name: "missing token", cfg: &config.Config{Secrets: config.Secrets{Address: "https://vault"}}, err: ErrSecretStoreTokenNotConfigured},
+		{name: "wrapped missing token", cfg: &config.Config{}, err: fmt.Errorf("vault: %w", ErrSecretStoreTokenNotConfigured)},
+		{name: "unexpected error", cfg: &config.Config{}, err: storeErr, wantError: true},
+		{name: "configured store error", cfg: &config.Config{Secrets: config.Secrets{Address: "https://vault", Token: "token"}}, err: storeErr, wantError: true},
+		{name: "explicit key", cfg: &config.Config{App: config.App{EncryptionKey: "key"}, Secrets: config.Secrets{Address: "https://vault"}}, err: storeErr},
+		{name: "no error", cfg: &config.Config{Secrets: config.Secrets{Address: "https://vault"}}},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := validateEncryptionKeySecretStore(tt.cfg, tt.err)
+			if tt.wantError {
+				require.ErrorIs(t, err, storeErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestEncryptionKeyStoreRequiresAtomicInitialization(t *testing.T) {
+	t.Parallel()
+
+	var plainStore security.Storager = struct{ security.Storager }{Storager: &mockCredentialStore{}}
+
+	_, supportsAtomicInitialization := plainStore.(encryptionKeyStore)
+	assert.False(t, supportsAtomicInitialization)
+	assert.Implements(t, (*encryptionKeyStore)(nil), &vault.Client{})
+}
+
+func TestHandleEncryptionKey_RemoteReadFailureDoesNotWrite(t *testing.T) {
+	t.Parallel()
+
+	store := &mockCredentialStore{errMap: map[string]error{"default-security-key": errors.New("read failed")}}
+	cfg := &config.Config{App: config.App{EncryptionKey: "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"}}
+
+	require.NoError(t, handleEncryptionKey(cfg, store))
+	assert.Empty(t, store.values)
+}
+
+func TestInitializeLocalEncryptionKeyUsesExistingRemoteKey(t *testing.T) {
+	t.Parallel()
+
+	const winner = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	store := &mockCredentialStore{values: map[string]string{"default-security-key": winner}}
+	cfg := &config.Config{}
+
+	err := initializeLocalEncryptionKey(cfg, store, &mockCredentialStore{}, func() string { return "other-candidate" })
+	require.NoError(t, err)
+	assert.Equal(t, winner, cfg.EncryptionKey)
+}
+
+func TestInitializeLocalEncryptionKeyRecoversFromLocalKeyring(t *testing.T) {
+	t.Parallel()
+
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	readErr := errors.New("secret store unavailable")
+	writeErr := errors.New("must not overwrite the existing key")
+	tests := []struct {
+		name          string
+		remote        *mockCredentialStore
+		wantError     error
+		wantErrorText string
+		wantRemoteKey string
+	}{
+		{name: "local only"},
+		{name: "initialize missing remote key", remote: &mockCredentialStore{}, wantRemoteKey: key},
+		{
+			name: "keep matching remote key",
+			remote: &mockCredentialStore{
+				values: map[string]string{"default-security-key": key},
+				errMap: map[string]error{"default-security-key:set": writeErr},
+			},
+			wantRemoteKey: key,
+		},
+		{
+			name:          "remote read failure",
+			remote:        &mockCredentialStore{errMap: map[string]error{"default-security-key": readErr}},
+			wantError:     readErr,
+			wantErrorText: "sync local encryption key",
+		},
+		{
+			name: "reject conflicting remote key",
+			remote: &mockCredentialStore{
+				values: map[string]string{"default-security-key": "different-key"},
+			},
+			wantError:     ErrEncryptionKeyMismatch,
+			wantRemoteKey: "different-key",
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &config.Config{}
+			local := &mockCredentialStore{values: map[string]string{"default-security-key": key}}
+
+			var remote encryptionKeyStore
+			if tt.remote != nil {
+				remote = tt.remote
+			}
+
+			err := initializeLocalEncryptionKey(cfg, remote, local, func() string { return "unused" })
+			if tt.wantError != nil {
+				require.ErrorIs(t, err, tt.wantError)
+
+				if tt.wantErrorText != "" {
+					assert.ErrorContains(t, err, tt.wantErrorText)
+				}
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, key, cfg.EncryptionKey)
+			}
+
+			assert.Equal(t, key, local.values["default-security-key"])
+
+			if tt.remote != nil && tt.wantRemoteKey != "" {
+				assert.Equal(t, tt.wantRemoteKey, tt.remote.values["default-security-key"])
+			}
+		})
+	}
+}
+
+func TestSaveEncryptionKeySource(t *testing.T) {
+	t.Parallel()
+
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	tests := []struct {
+		name   string
+		remote encryptionKeyStore
+		source string
+	}{
+		{name: "local keyring", source: "local keyring"},
+		{name: "secret store", remote: &mockCredentialStore{}, source: "secret store"},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			local := &mockCredentialStore{}
+			saved, source, err := saveEncryptionKey(key, tt.remote, local)
+			require.NoError(t, err)
+			assert.Equal(t, key, saved)
+			assert.Equal(t, tt.source, source)
+
+			var store security.Storager = local
+			if tt.remote != nil {
+				store = tt.remote
+			}
+
+			stored, err := store.GetKeyValue("default-security-key")
+			require.NoError(t, err)
+			assert.Equal(t, key, stored)
+		})
+	}
+}
+
+func TestInitializeLocalEncryptionKey(t *testing.T) {
+	t.Parallel()
+
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	storageErr := errors.New("storage unavailable")
+	tests := []struct {
+		name      string
+		remote    *mockCredentialStore
+		local     *mockCredentialStore
+		wantError error
+	}{
+		{name: "save to local keyring", local: &mockCredentialStore{}},
+		{name: "save to secret store", remote: &mockCredentialStore{}, local: &mockCredentialStore{}},
+		{name: "local keyring write fails", local: &mockCredentialStore{errMap: map[string]error{"default-security-key:set": storageErr}}, wantError: storageErr},
+		{name: "secret store write fails", remote: &mockCredentialStore{errMap: map[string]error{"default-security-key:set": storageErr}}, local: &mockCredentialStore{}, wantError: storageErr},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &config.Config{}
+
+			var remote encryptionKeyStore
+			if tt.remote != nil {
+				remote = tt.remote
+			}
+
+			err := initializeLocalEncryptionKey(cfg, remote, tt.local, func() string { return key })
+			if tt.wantError != nil {
+				require.ErrorIs(t, err, tt.wantError)
+				assert.Empty(t, cfg.EncryptionKey)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, key, cfg.EncryptionKey)
+
+			if tt.remote != nil {
+				assert.Equal(t, key, tt.remote.values["default-security-key"])
+			} else {
+				assert.Equal(t, key, tt.local.values["default-security-key"])
+			}
+		})
+	}
 }
 
 // TestHandleAdminPassword_AlreadyConfigured tests when password is already set.
