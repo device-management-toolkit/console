@@ -8,9 +8,11 @@ type PackageAuth struct {
 	Password string `json:"password" binding:"required_if=Mode userpass"`
 }
 
-// PackageRequest is the body posted to POST /api/package.
+// PackageRequest is the body posted to POST /api/package. Discovery and
+// healthcheck need no profile or domain. Auth is still required, but a
+// healthcheck package never carries credentials whatever its mode.
 type PackageRequest struct {
-	Command  string      `json:"command" binding:"required,oneof=activate deactivate"`
+	Command  string      `json:"command" binding:"required,oneof=activate deactivate discovery healthcheck"`
 	Version  string      `json:"version" binding:"required"`
 	OS       string      `json:"os" binding:"required"` // "windows", "linux", or "both"
 	Arch     string      `json:"arch" binding:"required"`
