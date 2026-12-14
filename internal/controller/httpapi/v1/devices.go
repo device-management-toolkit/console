@@ -143,6 +143,12 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 		return
 	}
 
+	if c.Request.URL.Query().Has("$filter") || c.Request.URL.Query().Has("$orderby") {
+		dr.getDeviceList(c, odata)
+
+		return
+	}
+
 	tags := c.Query("tags")
 	hostname := c.Query("hostname")
 	friendlyName := c.Query("friendlyName")
