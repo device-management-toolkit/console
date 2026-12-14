@@ -250,7 +250,7 @@ func TestIssueWebServerCertificate_ReturnsParsedCert(t *testing.T) { //nolint:pa
 
 	root := CertAndKeyType{Cert: rootCert, Key: rootKey}
 
-	cert, key, err := IssueWebServerCertificate(root, false, "test-server", "US", "TestOrg", false)
+	cert, key, err := IssueWebServerCertificate(root, false, "test-server", "US", "TestOrg", 2048)
 	assert.NoError(t, err)
 	assert.NotNil(t, cert)
 	assert.NotNil(t, key)
@@ -278,7 +278,7 @@ func TestLoadOrGenerateWebServerCertificateWithVault_LoadsFromVault(t *testing.T
 
 	root := CertAndKeyType{Cert: cert, Key: key}
 
-	loadedCert, loadedKey, err := LoadOrGenerateWebServerCertificateWithVault(mockStore, root, false, "test-server", "US", "TestOrg", false)
+	loadedCert, loadedKey, err := LoadOrGenerateWebServerCertificateWithVault(mockStore, root, false, "test-server", "US", "TestOrg", LeafOptions{KeySize: 2048})
 	assert.NoError(t, err)
 	assert.NotNil(t, loadedCert)
 	assert.NotNil(t, loadedKey)
