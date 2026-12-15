@@ -15,6 +15,8 @@ const (
 	authModeUserPass  = "userpass"
 	commandActivate   = "activate"
 	commandDeactivate = "deactivate"
+	commandDiscovery  = "discovery"
+	commandHealth     = "healthcheck"
 	defaultLMSAddress = "localhost"
 	defaultLMSPort    = "16992"
 	defaultLogLevel   = "info"
@@ -35,14 +37,16 @@ type configFile struct {
 	AMTPassword string `yaml:"password"`
 	// Omitted when empty: rpc-go reads config after env, so an empty key would
 	// override AUTH_TOKEN / AUTH_USERNAME / AUTH_PASSWORD set on the device.
-	AuthToken       string           `yaml:"auth-token,omitempty"`
-	AuthUsername    string           `yaml:"auth-username,omitempty"`
-	AuthPassword    string           `yaml:"auth-password,omitempty"`
-	AuthEndpoint    string           `yaml:"auth-endpoint"`
-	DevicesEndpoint string           `yaml:"devices-endpoint"`
+	AuthToken    string `yaml:"auth-token,omitempty"`
+	AuthUsername string `yaml:"auth-username,omitempty"`
+	AuthPassword string `yaml:"auth-password,omitempty"`
+	// Omitted for health check (see renderConfig).
+	AuthEndpoint    string           `yaml:"auth-endpoint,omitempty"`
+	DevicesEndpoint string           `yaml:"devices-endpoint,omitempty"`
 	AMTInfo         amtInfoConfig    `yaml:"amtinfo"`
 	Activate        activateConfig   `yaml:"activate"`
 	Deactivate      deactivateConfig `yaml:"deactivate"`
+	Status          statusConfig     `yaml:"status"`
 }
 
 // amtInfoConfig maps the amtinfo sub-section of rpc-go config.yaml.
@@ -89,6 +93,11 @@ type deactivateConfig struct {
 	Proxy   string `yaml:"proxy"`
 }
 
+// statusConfig maps the status (health check) sub-section of rpc-go config.yaml.
+type statusConfig struct {
+	Host string `yaml:"host"` // Console address probed when AMT is in direct (LAN) mode
+}
+
 // defaultConfigFile returns a configFile pre-filled with rpc-go sample defaults.
 func defaultConfigFile() configFile {
 	return configFile{
@@ -103,10 +112,11 @@ func defaultConfigFile() configFile {
 type configInputs struct {
 	AuthEndpoint    string
 	DevicesEndpoint string
-	ExportBase      string // base URL for the activate profile-export URL
+	ExportBase      string // server base URL: activate profile export, health check probe
 	AuthToken       string // non-empty when auth mode == token
 	TenantID        string // tenant the package is scoped to; empty is the default tenant
 	SkipCertCheck   bool   // server presents a self-signed cert rpc-go cannot chain
+	AuthDisabled    bool   // Console auth is off, so there is nothing to log in to
 }
 
 // renderConfig builds a complete rpc-go config.yaml from a PackageRequest and
@@ -138,6 +148,23 @@ func renderConfig(req dto.PackageRequest, in configInputs) ([]byte, error) {
 	case commandDeactivate:
 		// Remote deactivate targets the server's devices API; the shared auth block carries credentials.
 		cfg.Deactivate.URL = in.DevicesEndpoint
+	case commandDiscovery:
+		// amtinfo --sync posts the device's discovery info to the devices API.
+		cfg.AMTInfo.URL = in.DevicesEndpoint
+		cfg.AMTInfo.Sync = true
+
+		// rpc-go refuses an auth-endpoint without credentials and, given credentials,
+		// fails on the empty token an auth-disabled Console returns.
+		if in.AuthDisabled {
+			cfg.AuthEndpoint = ""
+			cfg.AuthToken, cfg.AuthUsername, cfg.AuthPassword = "", "", ""
+		}
+	case commandHealth:
+		// A local health check needs no credentials, and rpc-go refuses an
+		// auth-endpoint without them, so every server auth key is dropped.
+		cfg.AuthEndpoint, cfg.DevicesEndpoint = "", ""
+		cfg.AuthToken, cfg.AuthUsername, cfg.AuthPassword = "", "", ""
+		cfg.Status.Host = in.ExportBase
 	}
 
 	out, err := yaml.Marshal(cfg) //nolint:gosec // G117: config intentionally serializes credential fields (password, auth-token, etc.) — the caller is responsible for protecting the resulting bytes
