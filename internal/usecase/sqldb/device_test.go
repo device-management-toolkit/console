@@ -582,164 +582,6 @@ func TestDeviceRepo_GetDistinctTags(t *testing.T) {
 	}
 }
 
-func TestDeviceRepo_GetByTags(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name        string
-		setup       func(dbConn *sql.DB)
-		tags        []string
-		method      string
-		limit       int
-		offset      int
-		tenantID    string
-		expected    []entity.Device
-		expectError bool
-	}{
-		{
-			name: "Successful retrieval with AND operation",
-			setup: func(dbConn *sql.DB) {
-				_, err := dbConn.ExecContext(context.Background(), `INSERT INTO devices (guid, hostname, tags, mpsinstance, connectionstatus, mpsusername, tenantid, friendlyname, dnssuffix, deviceinfo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-					"guid1", "hostname1", ",tag1,tag2,", "mpsinstance1", true, "mpsusername1", "tenant1", "friendlyname1", "dnssuffix1", "deviceinfo1")
-				require.NoError(t, err)
-			},
-			tags:     []string{"tag1", "tag2"},
-			method:   "AND",
-			limit:    10,
-			offset:   0,
-			tenantID: "tenant1",
-			expected: []entity.Device{
-				{
-					GUID:             "guid1",
-					Hostname:         "hostname1",
-					Tags:             ",tag1,tag2,",
-					MPSInstance:      "mpsinstance1",
-					ConnectionStatus: true,
-					MPSUsername:      "mpsusername1",
-					TenantID:         "tenant1",
-					FriendlyName:     "friendlyname1",
-					DNSSuffix:        "dnssuffix1",
-					DeviceInfo:       "deviceinfo1",
-				},
-			},
-			expectError: false,
-		},
-		{
-			name: "Successful retrieval with OR operation",
-			setup: func(dbConn *sql.DB) {
-				_, err := dbConn.ExecContext(context.Background(), `INSERT INTO devices (guid, hostname, tags, mpsinstance, connectionstatus, mpsusername, tenantid, friendlyname, dnssuffix, deviceinfo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-					"guid1", "hostname1", ",tag1,", "mpsinstance1", true, "mpsusername1", "tenant1", "friendlyname1", "dnssuffix1", "deviceinfo1")
-				require.NoError(t, err)
-			},
-			tags:     []string{"tag1", "tag2"},
-			method:   "OR",
-			limit:    10,
-			offset:   0,
-			tenantID: "tenant1",
-			expected: []entity.Device{
-				{
-					GUID:             "guid1",
-					Hostname:         "hostname1",
-					Tags:             ",tag1,",
-					MPSInstance:      "mpsinstance1",
-					ConnectionStatus: true,
-					MPSUsername:      "mpsusername1",
-					TenantID:         "tenant1",
-					FriendlyName:     "friendlyname1",
-					DNSSuffix:        "dnssuffix1",
-					DeviceInfo:       "deviceinfo1",
-				},
-			},
-			expectError: false,
-		},
-		{
-			name:        "No matching tags",
-			setup:       func(_ *sql.DB) {},
-			tags:        []string{"nonexistent-tag"},
-			method:      "OR",
-			limit:       10,
-			offset:      0,
-			tenantID:    "tenant1",
-			expected:    []entity.Device{},
-			expectError: false,
-		},
-		{
-			name:     QueryExecutionErrorTestName,
-			setup:    func(_ *sql.DB) {},
-			tags:     []string{"tag1"},
-			method:   "AND",
-			limit:    10,
-			offset:   0,
-			tenantID: "tenant1",
-			expected: nil,
-		},
-		{
-			name: "Row scan error",
-			setup: func(dbConn *sql.DB) {
-				_, err := dbConn.ExecContext(context.Background(), `INSERT INTO devices (guid, hostname, tags, mpsinstance, connectionstatus, mpsusername, tenantid, friendlyname, dnssuffix, deviceinfo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-					"guid1", "hostname1", ",tag1,", "mpsinstance1", true, "mpsusername1", "tenant1", "friendlyname1", "dnssuffix1", "deviceinfo1")
-				require.NoError(t, err)
-			},
-			tags:     []string{"tag1"},
-			method:   "AND",
-			limit:    10,
-			offset:   0,
-			tenantID: "tenant1",
-			expected: nil,
-		},
-	}
-
-	for _, tc := range tests {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			dbConn, err := sql.Open("sqlite", ":memory:")
-			require.NoError(t, err)
-
-			defer dbConn.Close()
-
-			_, err = dbConn.ExecContext(context.Background(), `
-                CREATE TABLE devices (
-                    guid TEXT PRIMARY KEY,
-                    hostname TEXT NOT NULL DEFAULT '',
-                    tags TEXT NOT NULL DEFAULT '',
-                    mpsinstance TEXT NOT NULL DEFAULT '',
-                    connectionstatus BOOLEAN NOT NULL DEFAULT FALSE,
-                    mpsusername TEXT NOT NULL DEFAULT '',
-                    tenantid TEXT NOT NULL,
-                    friendlyname TEXT NOT NULL DEFAULT '',
-                    dnssuffix TEXT NOT NULL DEFAULT '',
-                    deviceinfo TEXT NOT NULL DEFAULT ''
-                );
-            `)
-			require.NoError(t, err)
-
-			tc.setup(dbConn)
-
-			sqlConfig := &db.SQL{
-				Builder:    squirrel.StatementBuilder.PlaceholderFormat(squirrel.Question),
-				Pool:       dbConn,
-				IsEmbedded: true,
-			}
-
-			repo := sqldb.NewDeviceRepo(sqlConfig, mocks.NewMockLogger(nil))
-
-			devices, err := repo.GetByTags(context.Background(), tc.tags, tc.method, tc.limit, tc.offset, entity.DeviceOrderBy{}, tc.tenantID)
-
-			if (err != nil) != tc.expectError {
-				t.Errorf("Expected error status %v, got %v", tc.expectError, err != nil)
-			}
-
-			if devices == nil && tc.expected == nil {
-				return
-			}
-
-			assert.IsType(t, tc.expected, devices)
-		})
-	}
-}
-
 func TestDeviceRepo_Delete(t *testing.T) {
 	t.Parallel()
 
@@ -1450,7 +1292,7 @@ func seedMode(t *testing.T, dbConn *sql.DB, guid, tenantID string, currentMode *
 	require.NoError(t, err)
 }
 
-func TestDeviceRepo_GetActivated(t *testing.T) {
+func TestDeviceRepo_List_Activated(t *testing.T) {
 	t.Parallel()
 
 	dbConn := setupDeviceTable(t)
@@ -1479,8 +1321,9 @@ func TestDeviceRepo_GetActivated(t *testing.T) {
 
 	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
 
-	result, err := repo.GetActivated(context.Background(), 0, 0, entity.DeviceOrderBy{}, "tenant1")
+	result, count, err := repo.List(context.Background(), "tenant1", entity.DeviceListQuery{State: entity.DeviceStateActivated})
 	require.NoError(t, err)
+	assert.Equal(t, 6, count)
 
 	guids := make([]string, len(result))
 	for i, d := range result {
@@ -1492,7 +1335,7 @@ func TestDeviceRepo_GetActivated(t *testing.T) {
 	}, guids)
 }
 
-func TestDeviceRepo_GetDiscovered(t *testing.T) {
+func TestDeviceRepo_List_Discovered(t *testing.T) {
 	t.Parallel()
 
 	dbConn := setupDeviceTable(t)
@@ -1517,9 +1360,10 @@ func TestDeviceRepo_GetDiscovered(t *testing.T) {
 
 	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
 
-	result, err := repo.GetDiscovered(context.Background(), 0, 0, entity.DeviceOrderBy{}, "tenant1")
+	result, count, err := repo.List(context.Background(), "tenant1", entity.DeviceListQuery{State: entity.DeviceStateDiscovered})
 	require.NoError(t, err)
 	require.Len(t, result, 5)
+	assert.Equal(t, 5, count)
 
 	guids := make([]string, len(result))
 	for i, d := range result {
@@ -1621,6 +1465,11 @@ func TestDeviceRepo_OrderBy(t *testing.T) {
 	hostnameAsc := entity.DeviceOrderBy{Field: entity.DeviceSortHostname}
 	hostnameDesc := entity.DeviceOrderBy{Field: entity.DeviceSortHostname, Descending: true}
 	statusDesc := entity.DeviceOrderBy{Field: entity.DeviceSortConnectionStatus, Descending: true}
+	list := func(q entity.DeviceListQuery) ([]entity.Device, error) {
+		devices, _, err := repo.List(ctx, "tenant1", q)
+
+		return devices, err
+	}
 
 	tests := []struct {
 		name string
@@ -1647,13 +1496,13 @@ func TestDeviceRepo_OrderBy(t *testing.T) {
 			return repo.Get(ctx, 2, 1, hostnameAsc, "tenant1")
 		}, []string{"g4", "g1"}},
 		{"activated list is ordered", func() ([]entity.Device, error) {
-			return repo.GetActivated(ctx, 0, 0, hostnameDesc, "tenant1")
+			return list(entity.DeviceListQuery{State: entity.DeviceStateActivated, OrderBy: hostnameDesc})
 		}, []string{"g5", "g3", "g1", "g2", "g4"}},
 		{"tag list is ordered", func() ([]entity.Device, error) {
-			return repo.GetByTags(ctx, []string{"lab"}, "OR", 10, 0, hostnameAsc, "tenant1")
+			return list(entity.DeviceListQuery{Tags: []string{"lab"}, Top: 10, OrderBy: hostnameAsc})
 		}, []string{"g2", "g4", "g1", "g3", "g5"}},
 		{"tag AND list is ordered", func() ([]entity.Device, error) {
-			return repo.GetByTags(ctx, []string{"lab"}, "AND", 10, 0, statusDesc, "tenant1")
+			return list(entity.DeviceListQuery{Tags: []string{"lab"}, MatchAllTags: true, Top: 10, OrderBy: statusDesc})
 		}, []string{"g1", "g3", "g4", "g2", "g5"}},
 	}
 
@@ -1681,7 +1530,9 @@ func TestDeviceRepo_GetDiscovered_OrderBy(t *testing.T) {
 
 	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
 
-	got, err := repo.GetDiscovered(context.Background(), 0, 0, entity.DeviceOrderBy{Field: entity.DeviceSortHostname}, "tenant1")
+	got, _, err := repo.List(context.Background(), "tenant1", entity.DeviceListQuery{
+		State: entity.DeviceStateDiscovered, OrderBy: entity.DeviceOrderBy{Field: entity.DeviceSortHostname},
+	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"g2", "g1"}, deviceGUIDs(got))
 }

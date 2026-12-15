@@ -307,21 +307,6 @@ func (mr *MockDeviceManagementRepositoryMockRecorder) Get(ctx, top, skip, orderB
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockDeviceManagementRepository)(nil).Get), ctx, top, skip, orderBy, tenantID)
 }
 
-// GetActivated mocks base method.
-func (m *MockDeviceManagementRepository) GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetActivated", ctx, top, skip, orderBy, tenantID)
-	ret0, _ := ret[0].([]entity.Device)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetActivated indicates an expected call of GetActivated.
-func (mr *MockDeviceManagementRepositoryMockRecorder) GetActivated(ctx, top, skip, orderBy, tenantID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetActivated", reflect.TypeOf((*MockDeviceManagementRepository)(nil).GetActivated), ctx, top, skip, orderBy, tenantID)
-}
-
 // GetByColumn mocks base method.
 func (m *MockDeviceManagementRepository) GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]entity.Device, error) {
 	m.ctrl.T.Helper()
@@ -367,21 +352,6 @@ func (mr *MockDeviceManagementRepositoryMockRecorder) GetByID(ctx, guid, tenantI
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByID", reflect.TypeOf((*MockDeviceManagementRepository)(nil).GetByID), ctx, guid, tenantID)
 }
 
-// GetByTags mocks base method.
-func (m *MockDeviceManagementRepository) GetByTags(ctx context.Context, tags []string, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetByTags", ctx, tags, method, limit, offset, orderBy, tenantID)
-	ret0, _ := ret[0].([]entity.Device)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetByTags indicates an expected call of GetByTags.
-func (mr *MockDeviceManagementRepositoryMockRecorder) GetByTags(ctx, tags, method, limit, offset, orderBy, tenantID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByTags", reflect.TypeOf((*MockDeviceManagementRepository)(nil).GetByTags), ctx, tags, method, limit, offset, orderBy, tenantID)
-}
-
 // GetCount mocks base method.
 func (m *MockDeviceManagementRepository) GetCount(arg0 context.Context, arg1 string) (int, error) {
 	m.ctrl.T.Helper()
@@ -413,21 +383,6 @@ func (mr *MockDeviceManagementRepositoryMockRecorder) GetDeviceStateCounts(ctx, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDeviceStateCounts", reflect.TypeOf((*MockDeviceManagementRepository)(nil).GetDeviceStateCounts), ctx, tenantID)
 }
 
-// GetDiscovered mocks base method.
-func (m *MockDeviceManagementRepository) GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetDiscovered", ctx, top, skip, orderBy, tenantID)
-	ret0, _ := ret[0].([]entity.Device)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetDiscovered indicates an expected call of GetDiscovered.
-func (mr *MockDeviceManagementRepositoryMockRecorder) GetDiscovered(ctx, top, skip, orderBy, tenantID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDiscovered", reflect.TypeOf((*MockDeviceManagementRepository)(nil).GetDiscovered), ctx, top, skip, orderBy, tenantID)
-}
-
 // GetDistinctTags mocks base method.
 func (m *MockDeviceManagementRepository) GetDistinctTags(ctx context.Context, tenantID string) ([]string, error) {
 	m.ctrl.T.Helper()
@@ -456,6 +411,22 @@ func (m *MockDeviceManagementRepository) Insert(ctx context.Context, d *entity.D
 func (mr *MockDeviceManagementRepositoryMockRecorder) Insert(ctx, d any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Insert", reflect.TypeOf((*MockDeviceManagementRepository)(nil).Insert), ctx, d)
+}
+
+// List mocks base method.
+func (m *MockDeviceManagementRepository) List(ctx context.Context, tenantID string, q entity.DeviceListQuery) ([]entity.Device, int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "List", ctx, tenantID, q)
+	ret0, _ := ret[0].([]entity.Device)
+	ret1, _ := ret[1].(int)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// List indicates an expected call of List.
+func (mr *MockDeviceManagementRepositoryMockRecorder) List(ctx, tenantID, q any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockDeviceManagementRepository)(nil).List), ctx, tenantID, q)
 }
 
 // Update mocks base method.
@@ -655,21 +626,6 @@ func (mr *MockDeviceManagementFeatureMockRecorder) Get(ctx, top, skip, orderBy, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockDeviceManagementFeature)(nil).Get), ctx, top, skip, orderBy, tenantID)
 }
 
-// GetActivated mocks base method.
-func (m *MockDeviceManagementFeature) GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetActivated", ctx, top, skip, orderBy, tenantID)
-	ret0, _ := ret[0].([]dto.Device)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetActivated indicates an expected call of GetActivated.
-func (mr *MockDeviceManagementFeatureMockRecorder) GetActivated(ctx, top, skip, orderBy, tenantID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetActivated", reflect.TypeOf((*MockDeviceManagementFeature)(nil).GetActivated), ctx, top, skip, orderBy, tenantID)
-}
-
 // GetAlarmOccurrences mocks base method.
 func (m *MockDeviceManagementFeature) GetAlarmOccurrences(ctx context.Context, guid, tenantID string) ([]dto.AlarmClockOccurrence, error) {
 	m.ctrl.T.Helper()
@@ -760,21 +716,6 @@ func (mr *MockDeviceManagementFeatureMockRecorder) GetByID(ctx, guid, tenantID, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByID", reflect.TypeOf((*MockDeviceManagementFeature)(nil).GetByID), ctx, guid, tenantID, includeSecrets)
 }
 
-// GetByTags mocks base method.
-func (m *MockDeviceManagementFeature) GetByTags(ctx context.Context, tags, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetByTags", ctx, tags, method, limit, offset, orderBy, tenantID)
-	ret0, _ := ret[0].([]dto.Device)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetByTags indicates an expected call of GetByTags.
-func (mr *MockDeviceManagementFeatureMockRecorder) GetByTags(ctx, tags, method, limit, offset, orderBy, tenantID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByTags", reflect.TypeOf((*MockDeviceManagementFeature)(nil).GetByTags), ctx, tags, method, limit, offset, orderBy, tenantID)
-}
-
 // GetCertificates mocks base method.
 func (m *MockDeviceManagementFeature) GetCertificates(c context.Context, guid, tenantID string) (dto.SecuritySettings, error) {
 	m.ctrl.T.Helper()
@@ -834,21 +775,6 @@ func (m *MockDeviceManagementFeature) GetDeviceStateCounts(ctx context.Context, 
 func (mr *MockDeviceManagementFeatureMockRecorder) GetDeviceStateCounts(ctx, tenantID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDeviceStateCounts", reflect.TypeOf((*MockDeviceManagementFeature)(nil).GetDeviceStateCounts), ctx, tenantID)
-}
-
-// GetDiscovered mocks base method.
-func (m *MockDeviceManagementFeature) GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetDiscovered", ctx, top, skip, orderBy, tenantID)
-	ret0, _ := ret[0].([]dto.Device)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetDiscovered indicates an expected call of GetDiscovered.
-func (mr *MockDeviceManagementFeatureMockRecorder) GetDiscovered(ctx, top, skip, orderBy, tenantID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDiscovered", reflect.TypeOf((*MockDeviceManagementFeature)(nil).GetDiscovered), ctx, top, skip, orderBy, tenantID)
 }
 
 // GetDiskInfo mocks base method.
@@ -1151,6 +1077,22 @@ func (m *MockDeviceManagementFeature) Insert(ctx context.Context, d *dto.Device)
 func (mr *MockDeviceManagementFeatureMockRecorder) Insert(ctx, d any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Insert", reflect.TypeOf((*MockDeviceManagementFeature)(nil).Insert), ctx, d)
+}
+
+// List mocks base method.
+func (m *MockDeviceManagementFeature) List(ctx context.Context, tenantID string, q entity.DeviceListQuery) ([]dto.Device, int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "List", ctx, tenantID, q)
+	ret0, _ := ret[0].([]dto.Device)
+	ret1, _ := ret[1].(int)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// List indicates an expected call of List.
+func (mr *MockDeviceManagementFeatureMockRecorder) List(ctx, tenantID, q any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockDeviceManagementFeature)(nil).List), ctx, tenantID, q)
 }
 
 // PatchWiredNetworkSettings mocks base method.

@@ -184,112 +184,35 @@ func TestGet(t *testing.T) {
 	}
 }
 
-func TestGetActivated(t *testing.T) {
+func TestList(t *testing.T) {
 	t.Parallel()
 
-	testDevices := []entity.Device{{GUID: "guid-123", TenantID: "tenant-id-456"}}
-	testDeviceDTOs := []dto.Device{{GUID: "guid-123", TenantID: "tenant-id-456", Tags: nil}}
+	q := entity.DeviceListQuery{Top: 5, Skip: 10, State: entity.DeviceStateActivated, Tags: []string{"lab"}}
+	ctx := context.Background()
 
-	tests := []testUsecase{
-		{
-			name:     "successful retrieval",
-			top:      10,
-			skip:     0,
-			tenantID: "tenant-id-456",
-			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(testDevices, nil)
-			},
-			res: testDeviceDTOs,
-			err: nil,
-		},
-		{
-			name:     "database error",
-			top:      5,
-			skip:     0,
-			tenantID: "tenant-id-456",
-			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetActivated(context.Background(), 5, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(nil, devices.ErrDatabase)
-			},
-			res: []dto.Device(nil),
-			err: devices.ErrDatabase,
-		},
-	}
+	t.Run("returns the page as DTOs with the total", func(t *testing.T) {
+		t.Parallel()
 
-	for _, tc := range tests {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		useCase, repo, _ := devicesTest(t)
+		repo.EXPECT().List(ctx, "t1", q).Return([]entity.Device{{GUID: "guid-1", TenantID: "t1"}}, 42, nil)
 
-			useCase, repo, management := devicesTest(t)
+		got, count, err := useCase.List(ctx, "t1", q)
+		require.NoError(t, err)
+		require.Equal(t, []dto.Device{{GUID: "guid-1", TenantID: "t1"}}, got)
+		require.Equal(t, 42, count)
+	})
 
-			tc.mock(repo, management)
+	t.Run("wraps a database error", func(t *testing.T) {
+		t.Parallel()
 
-			results, err := useCase.GetActivated(context.Background(), tc.top, tc.skip, entity.DeviceOrderBy{}, tc.tenantID)
+		useCase, repo, _ := devicesTest(t)
+		repo.EXPECT().List(ctx, "t1", q).Return(nil, 0, devices.ErrDatabase)
 
-			require.Equal(t, tc.res, results)
-
-			if tc.err != nil {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), tc.err.Error())
-			} else {
-				require.NoError(t, err)
-			}
-		})
-	}
-}
-
-func TestGetDiscovered(t *testing.T) {
-	t.Parallel()
-
-	testDevices := []entity.Device{{GUID: "guid-123", TenantID: "tenant-id-456"}}
-	testDeviceDTOs := []dto.Device{{GUID: "guid-123", TenantID: "tenant-id-456", Tags: nil}}
-
-	tests := []testUsecase{
-		{
-			name:     "successful retrieval",
-			top:      10,
-			skip:     0,
-			tenantID: "tenant-id-456",
-			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetDiscovered(context.Background(), 10, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(testDevices, nil)
-			},
-			res: testDeviceDTOs,
-			err: nil,
-		},
-		{
-			name:     "database error",
-			top:      5,
-			skip:     0,
-			tenantID: "tenant-id-456",
-			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetDiscovered(context.Background(), 5, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(nil, devices.ErrDatabase)
-			},
-			res: []dto.Device(nil),
-			err: devices.ErrDatabase,
-		},
-	}
-
-	for _, tc := range tests {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			useCase, repo, management := devicesTest(t)
-
-			tc.mock(repo, management)
-
-			results, err := useCase.GetDiscovered(context.Background(), tc.top, tc.skip, entity.DeviceOrderBy{}, tc.tenantID)
-
-			require.Equal(t, tc.res, results)
-
-			if tc.err != nil {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), tc.err.Error())
-			} else {
-				require.NoError(t, err)
-			}
-		})
-	}
+		got, count, err := useCase.List(ctx, "t1", q)
+		require.ErrorContains(t, err, devices.ErrDatabase.Error())
+		require.Nil(t, got)
+		require.Zero(t, count)
+	})
 }
 
 func TestGetDeviceStateCounts(t *testing.T) {
@@ -1365,19 +1288,7 @@ func TestListsPassOrderByToRepo(t *testing.T) {
 	useCase, repo, _ := devicesTest(t)
 
 	repo.EXPECT().Get(ctx, 5, 10, orderBy, "t1").Return(rows, nil)
-	repo.EXPECT().GetActivated(ctx, 5, 10, orderBy, "t1").Return(rows, nil)
-	repo.EXPECT().GetDiscovered(ctx, 5, 10, orderBy, "t1").Return(rows, nil)
-	repo.EXPECT().GetByTags(ctx, []string{"a", "b"}, "AND", 5, 10, orderBy, "t1").Return(rows, nil)
 
 	_, err := useCase.Get(ctx, 5, 10, orderBy, "t1")
-	require.NoError(t, err)
-
-	_, err = useCase.GetActivated(ctx, 5, 10, orderBy, "t1")
-	require.NoError(t, err)
-
-	_, err = useCase.GetDiscovered(ctx, 5, 10, orderBy, "t1")
-	require.NoError(t, err)
-
-	_, err = useCase.GetByTags(ctx, "a,b", "AND", 5, 10, orderBy, "t1")
 	require.NoError(t, err)
 }

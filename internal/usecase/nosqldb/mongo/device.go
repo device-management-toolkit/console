@@ -3,7 +3,6 @@ package mongo
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 
@@ -169,41 +168,6 @@ func (r *DeviceRepo) GetDistinctTags(ctx context.Context, tenantID string) ([]st
 	}
 
 	return out, nil
-}
-
-func (r *DeviceRepo) GetByTags(ctx context.Context, tags []string, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
-		return []entity.Device{}, nil
-	}
-
-	// Tags are a comma-joined string (SQL-compat); regex against it.
-	regexes := make([]bson.M, 0, len(tags))
-	for _, t := range tags {
-		regexes = append(regexes, bson.M{fieldTags: bson.M{opRegex: "(^|,)" + regexp.QuoteMeta(t) + "(,|$)"}})
-	}
-
-	filter := bson.M{fieldTenantID: tenantID}
-
-	if len(regexes) > 0 {
-		if method == "AND" {
-			filter["$and"] = regexes
-		} else {
-			filter["$or"] = regexes
-		}
-	}
-
-	// No DefaultTop here — limit<=0 means unbounded (matches sqldb GetByTags).
-	lim := int64(0)
-	if limit > 0 {
-		lim = int64(limit)
-	}
-
-	off := int64(0)
-	if offset > 0 {
-		off = int64(offset)
-	}
-
-	return r.findSorted(ctx, "GetByTags", filter, orderBy, lim, off)
 }
 
 func (r *DeviceRepo) Delete(ctx context.Context, guid, tenantID string) (bool, error) {
@@ -378,24 +342,6 @@ func discoveredFilter(tenantID string) bson.M {
 	return filter
 }
 
-// GetActivated returns managed devices: anything not left in Discovered.
-func (r *DeviceRepo) GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
-		return []entity.Device{}, nil
-	}
-
-	return r.findFiltered(ctx, "GetActivated", activatedFilter(tenantID), top, skip, orderBy)
-}
-
-// GetDiscovered returns devices found by discovery that have not been moved to Managed.
-func (r *DeviceRepo) GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
-		return []entity.Device{}, nil
-	}
-
-	return r.findFiltered(ctx, "GetDiscovered", discoveredFilter(tenantID), top, skip, orderBy)
-}
-
 // GetDeviceStateCounts returns the number of activated and discovered devices for a tenant.
 func (r *DeviceRepo) GetDeviceStateCounts(ctx context.Context, tenantID string) (activated, discovered int, err error) {
 	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
@@ -413,21 +359,6 @@ func (r *DeviceRepo) GetDeviceStateCounts(ctx context.Context, tenantID string) 
 	}
 
 	return int(activatedCount), int(discoveredCount), nil
-}
-
-// findFiltered runs a paginated, ordered device query for an arbitrary filter.
-func (r *DeviceRepo) findFiltered(ctx context.Context, op string, filter bson.M, top, skip int, orderBy entity.DeviceOrderBy) ([]entity.Device, error) {
-	limit := int64(DefaultTop)
-	if top > 0 {
-		limit = int64(top)
-	}
-
-	offset := int64(0)
-	if skip > 0 {
-		offset = int64(skip)
-	}
-
-	return r.findSorted(ctx, op, filter, orderBy, limit, offset)
 }
 
 // findSorted runs one page of a device list in the requested order. A limit of

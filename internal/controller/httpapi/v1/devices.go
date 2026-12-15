@@ -151,37 +151,35 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 		return
 	}
 
-	tags := c.Query("tags")
-	hostname := c.Query("hostname")
-	friendlyName := c.Query("friendlyName")
-	activated := c.Query("activated")
-	discovered := c.Query("discovered")
+	filter, err := parseDeviceFilter(c.Query("$filter"))
+	if err != nil {
+		ErrorResponse(c, err)
 
-	var items []dto.Device
+		return
+	}
 
 	ctx := c.Request.Context()
 	tenantID := middleware.TenantID(c)
 
-	switch {
-	case hostname != "":
-		items, err = dr.getByColumnOrTags(c, "HostName", hostname, odata.Top, odata.Skip, orderBy, tenantID)
+	var (
+		items []dto.Device
+		count int
+	)
 
-	case friendlyName != "":
-		items, err = dr.getByColumnOrTags(c, "FriendlyName", friendlyName, odata.Top, odata.Skip, orderBy, tenantID)
-
-	case tags != "":
-		items, err = dr.getByColumnOrTags(c, "Tags", tags, odata.Top, odata.Skip, orderBy, tenantID)
-
-	// "activated" means managed: any device not left in Discovered, including
-	// legacy devices with no discovery information.
-	case activated == "true":
-		items, err = dr.t.GetActivated(ctx, odata.Top, odata.Skip, orderBy, tenantID)
-
-	case discovered == "true":
-		items, err = dr.t.GetDiscovered(ctx, odata.Top, odata.Skip, orderBy, tenantID)
-
-	default:
-		items, err = dr.t.Get(ctx, odata.Top, odata.Skip, orderBy, tenantID)
+	// An exact host or friendly name lookup returns the few matching rows unordered.
+	if column, value := exactDeviceLookup(c); column != "" {
+		items, err = dr.t.GetByColumn(ctx, column, value, tenantID)
+		count = len(items)
+	} else {
+		items, count, err = dr.t.List(ctx, tenantID, entity.DeviceListQuery{
+			Top:          odata.Top,
+			Skip:         odata.Skip,
+			OrderBy:      orderBy,
+			State:        deviceState(c),
+			Tags:         splitTags(c.Query("tags")),
+			MatchAllTags: c.Query("method") == "AND",
+			Filter:       filter,
+		})
 	}
 
 	if err != nil {
@@ -192,44 +190,10 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 	}
 
 	if odata.Count {
-		count, err := dr.t.GetCount(c.Request.Context(), tenantID)
-		if err != nil {
-			dr.l.Error(err, "http - devices - v1 - get")
-			ErrorResponse(c, err)
-
-			return
-		}
-
-		countResponse := dto.DeviceCountResponse{
-			Count: count,
-			Data:  items,
-		}
-
-		c.JSON(http.StatusOK, countResponse)
+		c.JSON(http.StatusOK, dto.DeviceCountResponse{Count: count, Data: items})
 	} else {
 		c.JSON(http.StatusOK, items)
 	}
-}
-
-// getByColumnOrTags looks devices up by tags (paged and ordered) or by an exact
-// host or friendly name match, which returns the few matching rows unordered.
-func (dr *deviceRoutes) getByColumnOrTags(c *gin.Context, column, value string, limit, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
-	var items []dto.Device
-
-	var err error
-
-	ctx := c.Request.Context()
-	if column == "Tags" {
-		items, err = dr.t.GetByTags(ctx, value, c.Query("method"), limit, skip, orderBy, tenantID)
-	} else {
-		items, err = dr.t.GetByColumn(ctx, column, value, tenantID)
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	return items, nil
 }
 
 func (dr *deviceRoutes) getByID(c *gin.Context) {

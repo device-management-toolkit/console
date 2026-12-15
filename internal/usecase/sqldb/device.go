@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/device-management-toolkit/console/internal/entity"
@@ -161,16 +160,6 @@ func deviceOrderByClauses(orderBy entity.DeviceOrderBy) []string {
 	return []string{expr}
 }
 
-// GetActivated returns managed devices: anything not left in Discovered.
-func (r *DeviceRepo) GetActivated(_ context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	return r.getFiltered("GetActivated", activatedWhere, nil, top, skip, orderBy, tenantID)
-}
-
-// GetDiscovered returns devices found by discovery that have not been moved to Managed.
-func (r *DeviceRepo) GetDiscovered(_ context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	return r.getFiltered("GetDiscovered", discoveredWhere, []any{true}, top, skip, orderBy, tenantID)
-}
-
 // GetDeviceStateCounts returns the number of activated and discovered devices for a tenant.
 func (r *DeviceRepo) GetDeviceStateCounts(_ context.Context, tenantID string) (activated, discovered int, err error) {
 	activated, err = r.countFiltered("GetDeviceStateCounts", activatedWhere, nil, tenantID)
@@ -184,75 +173,6 @@ func (r *DeviceRepo) GetDeviceStateCounts(_ context.Context, tenantID string) (a
 	}
 
 	return activated, discovered, nil
-}
-
-// getFiltered runs a paginated, ordered device query constrained by an extra WHERE clause.
-func (r *DeviceRepo) getFiltered(op, whereClause string, whereArgs []any, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	const defaultTop = 100
-
-	limitedTop := uint64(defaultTop)
-	if top > 0 {
-		limitedTop = uint64(top)
-	}
-
-	limitedSkip := uint64(0)
-	if skip > 0 {
-		limitedSkip = uint64(skip)
-	}
-
-	sqlQuery, args, err := r.Builder.
-		Select(
-			"guid",
-			"hostname",
-			"tags",
-			"mpsinstance",
-			"connectionstatus",
-			"mpsusername",
-			"tenantid",
-			"friendlyname",
-			"dnssuffix",
-			"deviceinfo",
-			"username",
-			"password",
-			"usetls",
-			"allowselfsigned",
-			"certhash",
-		).
-		From("devices").
-		Where("tenantid = ?", tenantID).
-		Where(whereClause, whereArgs...).
-		OrderBy(deviceOrderByClauses(orderBy)...).
-		Limit(limitedTop).
-		Offset(limitedSkip).
-		ToSql()
-	if err != nil {
-		return nil, ErrDeviceDatabase.Wrap(op, "r.Builder: ", err)
-	}
-
-	rows, err := r.Pool.QueryContext(context.Background(), sqlQuery, args...)
-	if err != nil {
-		return nil, ErrDeviceDatabase.Wrap(op, "r.Pool.Query", err)
-	}
-	defer rows.Close()
-
-	devices := make([]entity.Device, 0)
-
-	for rows.Next() {
-		d := entity.Device{}
-
-		err = rows.Scan(&d.GUID, &d.Hostname, &d.Tags, &d.MPSInstance, &d.ConnectionStatus, &d.MPSUsername, &d.TenantID, &d.FriendlyName, &d.DNSSuffix, &d.DeviceInfo, &d.Username, &d.Password, &d.UseTLS, &d.AllowSelfSigned, &d.CertHash)
-		if err != nil {
-			return nil, ErrDeviceDatabase.Wrap(op, "rows.Scan: ", err)
-		}
-
-		devices = append(devices, d)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, ErrDeviceDatabase.Wrap(op, "rows.Err", err)
-	}
-
-	return devices, nil
 }
 
 // countFiltered counts devices constrained by an extra WHERE clause.
@@ -443,81 +363,6 @@ func (r *DeviceRepo) GetDistinctTags(_ context.Context, tenantID string) ([]stri
 	}
 
 	return tags, nil
-}
-
-func (r *DeviceRepo) GetByTags(_ context.Context, tags []string, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
-	builder := r.Builder.
-		Select("guid",
-			"hostname",
-			"tags",
-			"mpsinstance",
-			"connectionstatus",
-			"mpsusername",
-			"tenantid",
-			"friendlyname",
-			"dnssuffix",
-			"deviceinfo").
-		From("devices")
-
-	if method == "AND" {
-		// All tags must be present (simulating an 'AND' operation)
-		for _, tag := range tags {
-			builder = builder.Where("(',' || tags || ',') LIKE ? AND tenantId = ?", "%,"+tag+",%", tenantID)
-		}
-	} else {
-		var params []interface{}
-		// Any tag is present (simulating an 'OR' operation)
-		var conditions []string
-		for _, tag := range tags {
-			conditions = append(conditions, "(',' || tags || ',') LIKE ?")
-			params = append(params, "%,"+tag+",%")
-		}
-
-		tagsCondition := strings.Join(conditions, " OR ")
-
-		builder = builder.Where("("+tagsCondition+") AND tenantId = ?", append(params, tenantID)...)
-	}
-
-	limitedLimit := uint64(0)
-	if limit > 0 {
-		limitedLimit = uint64(limit)
-	}
-
-	limitedOffset := uint64(0)
-	if offset > 0 {
-		limitedOffset = uint64(offset)
-	}
-
-	sqlQuery, args, err := builder.OrderBy(deviceOrderByClauses(orderBy)...).
-		Limit(limitedLimit).
-		Offset(limitedOffset).
-		ToSql()
-	if err != nil {
-		return nil, ErrDeviceDatabase.Wrap("GetByTags", "r.Builder: ", err)
-	}
-
-	rows, err := r.Pool.QueryContext(context.Background(), sqlQuery, args...)
-	if err != nil {
-		return nil, ErrDeviceDatabase.Wrap("GetByTags", "r.Pool.QueryContext", err)
-	}
-	defer rows.Close()
-
-	if rows.Err() != nil {
-		return nil, ErrDeviceDatabase.Wrap("GetByTags", "rows.Err", rows.Err())
-	}
-
-	devices := make([]entity.Device, 0)
-
-	for rows.Next() {
-		var d entity.Device
-		if err := rows.Scan(&d.GUID, &d.Hostname, &d.Tags, &d.MPSInstance, &d.ConnectionStatus, &d.MPSUsername, &d.TenantID, &d.FriendlyName, &d.DNSSuffix, &d.DeviceInfo); err != nil {
-			return nil, ErrDeviceDatabase.Wrap("GetByTags", "rows.Scan", err)
-		}
-
-		devices = append(devices, d)
-	}
-
-	return devices, nil
 }
 
 // Delete -.

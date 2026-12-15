@@ -42,15 +42,12 @@ type (
 		GetByID(ctx context.Context, guid, tenantID string) (*entity.Device, error)
 		GetByGUID(ctx context.Context, guid string) (*entity.Device, error)
 		GetDistinctTags(ctx context.Context, tenantID string) ([]string, error)
-		GetByTags(ctx context.Context, tags []string, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error)
 		Delete(ctx context.Context, guid, tenantID string) (bool, error)
 		Update(ctx context.Context, d *entity.Device) (bool, error)
 		Insert(ctx context.Context, d *entity.Device) (string, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]entity.Device, error)
-		// GetActivated returns every managed device: anything not left in Discovered,
-		// including legacy rows with no discovery information.
-		GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error)
-		GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error)
+		// List returns one page of devices matching every filter in q and the total that match.
+		List(ctx context.Context, tenantID string, q entity.DeviceListQuery) ([]entity.Device, int, error)
 		GetDeviceStateCounts(ctx context.Context, tenantID string) (activated, discovered int, err error)
 		UpdateConnectionStatus(ctx context.Context, guid string, status bool) error
 		UpdateLastSeen(ctx context.Context, guid string) error
@@ -66,15 +63,12 @@ type (
 		UpdateConnectionStatus(ctx context.Context, guid string, status bool) error
 		UpdateLastSeen(ctx context.Context, guid string) error
 		GetDistinctTags(ctx context.Context, tenantID string) ([]string, error)
-		GetByTags(ctx context.Context, tags, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error)
 		Delete(ctx context.Context, guid, tenantID string) error
 		Update(ctx context.Context, d *dto.Device, fields map[string]bool) (*dto.Device, error)
 		Insert(ctx context.Context, d *dto.Device) (*dto.Device, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]dto.Device, error)
-		// GetActivated returns every managed device: anything not left in Discovered,
-		// including legacy rows with no discovery information.
-		GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error)
-		GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error)
+		// List returns one page of devices matching every filter in q and the total that match.
+		List(ctx context.Context, tenantID string, q entity.DeviceListQuery) ([]dto.Device, int, error)
 		GetDeviceStateCounts(ctx context.Context, tenantID string) (activated, discovered int, err error)
 		// Management Calls
 		GetVersion(ctx context.Context, guid, tenantID string) (dto.Version, dtov2.Version, error)

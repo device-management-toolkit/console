@@ -2,7 +2,6 @@ package devices
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -77,6 +76,21 @@ func (uc *UseCase) GetByColumn(ctx context.Context, columnName, queryValue, tena
 }
 
 // entitiesToDTOs converts a slice of device entities into their DTO representations.
+// List returns one page of devices matching every filter in q and the total that match.
+func (uc *UseCase) List(ctx context.Context, tenantID string, q entity.DeviceListQuery) ([]dto.Device, int, error) {
+	data, count, err := uc.repo.List(ctx, tenantID, q)
+	if err != nil {
+		return nil, 0, ErrDatabase.Wrap("List", "uc.repo.List", err)
+	}
+
+	devices, err := uc.entitiesToDTOs(data)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return devices, count, nil
+}
+
 func (uc *UseCase) entitiesToDTOs(data []entity.Device) ([]dto.Device, error) {
 	d1 := make([]dto.Device, len(data))
 
@@ -92,24 +106,6 @@ func (uc *UseCase) entitiesToDTOs(data []entity.Device) ([]dto.Device, error) {
 	}
 
 	return d1, nil
-}
-
-func (uc *UseCase) GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
-	data, err := uc.repo.GetActivated(ctx, top, skip, orderBy, tenantID)
-	if err != nil {
-		return nil, ErrDatabase.Wrap("GetActivated", "uc.repo.GetActivated", err)
-	}
-
-	return uc.entitiesToDTOs(data)
-}
-
-func (uc *UseCase) GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
-	data, err := uc.repo.GetDiscovered(ctx, top, skip, orderBy, tenantID)
-	if err != nil {
-		return nil, ErrDatabase.Wrap("GetDiscovered", "uc.repo.GetDiscovered", err)
-	}
-
-	return uc.entitiesToDTOs(data)
 }
 
 func (uc *UseCase) GetDeviceStateCounts(ctx context.Context, tenantID string) (activated, discovered int, err error) {
@@ -211,31 +207,6 @@ func (uc *UseCase) GetDistinctTags(ctx context.Context, tenantID string) ([]stri
 	}
 
 	return allTags, nil
-}
-
-func (uc *UseCase) GetByTags(ctx context.Context, tags, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
-	splitTags := strings.Split(tags, ",")
-
-	data, err := uc.repo.GetByTags(ctx, splitTags, method, limit, offset, orderBy, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("DevicesUseCase - GetByTags - uc.repo.GetByTags: %w", err)
-	}
-
-	// iterate over the data and convert each entity to dto
-	d1 := make([]dto.Device, len(data))
-
-	for i := range data {
-		tmpEntity := data[i] // create a new variable to avoid memory aliasing
-
-		d, err := uc.entityToDTO(&tmpEntity)
-		if err != nil {
-			return nil, err
-		}
-
-		d1[i] = *d
-	}
-
-	return d1, nil
 }
 
 func (uc *UseCase) UpdateConnectionStatus(ctx context.Context, guid string, status bool) error {

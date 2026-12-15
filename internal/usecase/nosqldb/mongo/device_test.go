@@ -153,42 +153,6 @@ func TestDeviceRepo_Get(t *testing.T) {
 	require.Len(t, rows, 2)
 }
 
-func TestDeviceRepo_GetActivated(t *testing.T) {
-	t.Parallel()
-
-	db, md := newMockedDB(t)
-
-	md.AddResponses(findResponse(
-		"testdb."+mongo.CollectionDevices,
-		bson.D{{Key: "guid", Value: "g1"}, {Key: "currentmode", Value: "admin control mode"}, {Key: "tenantid", Value: "t1"}},
-	))
-
-	repo := mongo.NewDeviceRepo(db)
-
-	rows, err := repo.GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Equal(t, "g1", rows[0].GUID)
-}
-
-func TestDeviceRepo_GetDiscovered(t *testing.T) {
-	t.Parallel()
-
-	db, md := newMockedDB(t)
-
-	md.AddResponses(findResponse(
-		"testdb."+mongo.CollectionDevices,
-		bson.D{{Key: "guid", Value: "g2"}, {Key: "currentmode", Value: "not activated"}, {Key: "discovered", Value: true}, {Key: "tenantid", Value: "t1"}},
-	))
-
-	repo := mongo.NewDeviceRepo(db)
-
-	rows, err := repo.GetDiscovered(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Equal(t, "g2", rows[0].GUID)
-}
-
 func TestDeviceRepo_GetDeviceStateCounts(t *testing.T) {
 	t.Parallel()
 
@@ -206,18 +170,6 @@ func TestDeviceRepo_GetDeviceStateCounts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, activated)
 	require.Equal(t, 1, discovered)
-}
-
-func TestDeviceRepo_GetActivated_InvalidTenant(t *testing.T) {
-	t.Parallel()
-
-	db, _ := newMockedDB(t)
-
-	repo := mongo.NewDeviceRepo(db)
-
-	rows, err := repo.GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "bad tenant!")
-	require.NoError(t, err)
-	require.Empty(t, rows)
 }
 
 // GetDistinctTags issues the `distinct` command, then de-duplicates and
@@ -261,43 +213,6 @@ func TestDeviceRepo_GetByColumn_LowercasesColumnName(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "g1", rows[0].GUID)
-}
-
-func TestDeviceRepo_GetByTags_OR(t *testing.T) {
-	t.Parallel()
-
-	db, md := newMockedDB(t)
-
-	md.AddResponses(findResponse(
-		"testdb."+mongo.CollectionDevices,
-		bson.D{{Key: "guid", Value: "g1"}, {Key: "tags", Value: "lab,gpu"}, {Key: "tenantid", Value: "t1"}},
-	))
-
-	repo := mongo.NewDeviceRepo(db)
-
-	rows, err := repo.GetByTags(context.Background(), []string{"lab"}, "OR", 10, 0, entity.DeviceOrderBy{}, "t1")
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Equal(t, "g1", rows[0].GUID)
-}
-
-func TestDeviceRepo_GetByTags_AND(t *testing.T) {
-	t.Parallel()
-
-	db, md := newMockedDB(t)
-
-	// Mock returns whatever — the repo just decodes; we only assert the
-	// caller wiring produces a working call.
-	md.AddResponses(findResponse(
-		"testdb."+mongo.CollectionDevices,
-		bson.D{{Key: "guid", Value: "g1"}, {Key: "tenantid", Value: "t1"}},
-	))
-
-	repo := mongo.NewDeviceRepo(db)
-
-	rows, err := repo.GetByTags(context.Background(), []string{"lab", "gpu"}, "AND", 10, 0, entity.DeviceOrderBy{}, "t1")
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
 }
 
 func TestDeviceRepo_Insert(t *testing.T) {
@@ -415,4 +330,39 @@ func TestDeviceRepo_Get_OrderByHostname(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	require.Equal(t, "alpha", rows[0].Hostname)
+}
+
+// List counts the matching devices, then reads the page.
+func TestDeviceRepo_List(t *testing.T) {
+	t.Parallel()
+
+	db, md := newMockedDB(t)
+
+	md.AddResponses(
+		findResponse("testdb."+mongo.CollectionDevices, bson.D{{Key: "n", Value: int64(7)}}),
+		findResponse("testdb."+mongo.CollectionDevices, bson.D{{Key: "guid", Value: "g1"}, {Key: "tenantid", Value: "t1"}}),
+	)
+
+	repo := mongo.NewDeviceRepo(db)
+
+	rows, count, err := repo.List(context.Background(), "t1", entity.DeviceListQuery{
+		Top: 1, State: entity.DeviceStateActivated, Tags: []string{"lab"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 7, count)
+	require.Len(t, rows, 1)
+	require.Equal(t, "g1", rows[0].GUID)
+}
+
+func TestDeviceRepo_List_InvalidTenant(t *testing.T) {
+	t.Parallel()
+
+	db, _ := newMockedDB(t)
+
+	repo := mongo.NewDeviceRepo(db)
+
+	rows, count, err := repo.List(context.Background(), "bad tenant!", entity.DeviceListQuery{})
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	require.Zero(t, count)
 }

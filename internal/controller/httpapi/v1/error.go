@@ -113,7 +113,7 @@ func handleODataValidationErrors(c *gin.Context, err error) bool {
 
 	if !errors.As(err, &odataValidationErr) && !errors.Is(err, ErrInvalidInteger) &&
 		!errors.Is(err, ErrExceedsMaxRange) && !errors.Is(err, ErrNegativeValue) && !errors.Is(err, ErrInvalidBoolean) &&
-		!errors.Is(err, ErrInvalidOrderBy) {
+		!errors.Is(err, ErrInvalidOrderBy) && !errors.Is(err, ErrInvalidFilter) {
 		return false
 	}
 
