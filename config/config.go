@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,57 @@ const (
 	defaultHost         = "localhost"
 	secretBackendConfig = "config"
 )
+
+// DefaultCIRACertKeySize is the CIRA server (leaf) certificate size when app.cira_cert_key_size is
+// missing or unsupported. It is the size Console has always issued, so existing deployments are unchanged.
+// 4096 is the one size accepted by every AMT generation from 12 to 22; 3072 is not accepted by AMT 12.
+const DefaultCIRACertKeySize = 3072
+
+// allowedCIRACertKeySizes are the CIRA server certificate sizes Console can issue.
+var allowedCIRACertKeySizes = []int{2048, 3072, 4096}
+
+// IsAllowedCIRACertKeySize reports whether size is a supported CIRA server certificate size.
+func IsAllowedCIRACertKeySize(size int) bool {
+	return slices.Contains(allowedCIRACertKeySizes, size)
+}
+
+// CertKeySize is app.cira_cert_key_size. Parsing it never fails: a value that is not a number falls back to
+// DefaultCIRACertKeySize with a warning, like any other unsupported value, instead of stopping startup.
+type CertKeySize int
+
+// SetValue parses APP_CIRA_CERT_KEY_SIZE (cleanenv.Setter).
+func (s *CertKeySize) SetValue(raw string) error {
+	s.parse(raw)
+
+	return nil
+}
+
+// UnmarshalYAML parses cira_cert_key_size from the config file.
+func (s *CertKeySize) UnmarshalYAML(unmarshal func(any) error) error {
+	var raw string
+	if err := unmarshal(&raw); err != nil {
+		log.Printf("Warning: app.cira_cert_key_size must be a single number; using %d", DefaultCIRACertKeySize)
+
+		*s = CertKeySize(DefaultCIRACertKeySize)
+
+		return nil
+	}
+
+	s.parse(raw)
+
+	return nil
+}
+
+func (s *CertKeySize) parse(raw string) {
+	size, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		log.Printf("Warning: app.cira_cert_key_size %q is not a number; using %d", raw, DefaultCIRACertKeySize)
+
+		size = DefaultCIRACertKeySize
+	}
+
+	*s = CertKeySize(size)
+}
 
 // DefaultSessionCookieName names the HttpOnly cookie holding the session JWT.
 const DefaultSessionCookieName = "console_session"
@@ -80,6 +132,12 @@ type (
 		EncryptionKey        string `yaml:"encryption_key" env:"APP_ENCRYPTION_KEY"`
 		AllowInsecureCiphers bool   `yaml:"allow_insecure_ciphers" env:"APP_ALLOW_INSECURE_CIPHERS"`
 		DisableCIRA          bool   `yaml:"disable_cira" env:"APP_DISABLE_CIRA"`
+		// CIRACertKeySize is the RSA size of the CIRA server (leaf) certificate: 2048, 3072 or 4096.
+		// The root is always 3072 and is never resized.
+		CIRACertKeySize CertKeySize `yaml:"cira_cert_key_size" env:"APP_CIRA_CERT_KEY_SIZE"`
+		// CIRACertReissueEnabled lets Console replace a stored leaf whose size differs from
+		// CIRACertKeySize at startup, under the existing root. Off by default.
+		CIRACertReissueEnabled bool `yaml:"cira_cert_reissue_enabled" env:"APP_CIRA_CERT_REISSUE_ENABLED"`
 	}
 
 	// HTTP -.
@@ -221,6 +279,7 @@ func defaultConfig() *Config {
 			EncryptionKey:        "",
 			AllowInsecureCiphers: false,
 			DisableCIRA:          true,
+			CIRACertKeySize:      DefaultCIRACertKeySize,
 		},
 		HTTP: HTTP{
 			Host: "",
@@ -508,6 +567,8 @@ func loadConfig(configPath string, cfg *Config) error {
 		return err
 	}
 
+	cfg.normalizeCIRACertKeySize()
+
 	if strings.TrimSpace(cfg.ClientID) == "" && cfg.SecretBackend == secretBackendConfig {
 		if value, ok := os.LookupEnv("AUTH_ADMIN_USERNAME"); ok {
 			cfg.AdminUsername = value
@@ -526,6 +587,21 @@ func loadConfig(configPath string, cfg *Config) error {
 	}
 
 	return cfg.validate()
+}
+
+// normalizeCIRACertKeySize replaces an unsupported app.cira_cert_key_size with the default rather than
+// failing startup, so a typo cannot stop Console from presenting its existing certificate.
+func (c *Config) normalizeCIRACertKeySize() {
+	if IsAllowedCIRACertKeySize(int(c.CIRACertKeySize)) {
+		return
+	}
+
+	log.Printf(
+		"Warning: app.cira_cert_key_size %d is not one of %v; using %d",
+		c.CIRACertKeySize, allowedCIRACertKeySizes, DefaultCIRACertKeySize,
+	)
+
+	c.CIRACertKeySize = DefaultCIRACertKeySize
 }
 
 // validate checks that all Config values are sane.
