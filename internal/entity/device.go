@@ -2,6 +2,15 @@ package entity
 
 import "time"
 
+// TimestampLayout is RFC 3339 with fixed-width nanoseconds, so the strings
+// sort as text. time.RFC3339Nano drops trailing zeros.
+const TimestampLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+// Timestamp formats t in UTC with TimestampLayout.
+func Timestamp(t time.Time) string {
+	return t.UTC().Format(TimestampLayout)
+}
+
 // BSON tags are lowercase to match the mongo-driver codec default — do not
 // change to camelCase or existing data won't decode.
 type Device struct {
@@ -10,8 +19,8 @@ type Device struct {
 	Hostname         string     `bson:"hostname"`
 	GUID             string     `bson:"guid"`
 	ID               string     `bson:"id"`             // app-generated surrogate key; stable, immutable
-	CreatedDate      string     `bson:"createddate"`    // server-set insert timestamp (RFC3339Nano UTC); immutable
-	LastUpdated      string     `bson:"lastupdated"`    // server-set on insert + refreshed on record edits (RFC3339Nano UTC); NOT touched by heartbeats
+	CreatedDate      string     `bson:"createddate"`    // server-set insert timestamp (TimestampLayout, UTC); immutable
+	LastUpdated      string     `bson:"lastupdated"`    // server-set on insert + refreshed on record edits (TimestampLayout, UTC); NOT touched by heartbeats
 	ProductType      string     `bson:"producttype"`    // manageability SKU (vPro/ISM)
 	ConnectionType   string     `bson:"connectiontype"` // device connection type (CIRA/Direct)
 	MPSUsername      string     `bson:"mpsusername"`
