@@ -13,6 +13,7 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi/middleware"
+	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
@@ -143,6 +144,13 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 		return
 	}
 
+	orderBy, err := parseDeviceOrderBy(c.Query("$orderby"))
+	if err != nil {
+		ErrorResponse(c, err)
+
+		return
+	}
+
 	tags := c.Query("tags")
 	hostname := c.Query("hostname")
 	friendlyName := c.Query("friendlyName")
@@ -151,31 +159,29 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 
 	var items []dto.Device
 
-	var err error
-
 	ctx := c.Request.Context()
 	tenantID := middleware.TenantID(c)
 
 	switch {
 	case hostname != "":
-		items, err = dr.getByColumnOrTags(c, "HostName", hostname, odata.Top, odata.Skip, tenantID)
+		items, err = dr.getByColumnOrTags(c, "HostName", hostname, odata.Top, odata.Skip, orderBy, tenantID)
 
 	case friendlyName != "":
-		items, err = dr.getByColumnOrTags(c, "FriendlyName", friendlyName, odata.Top, odata.Skip, tenantID)
+		items, err = dr.getByColumnOrTags(c, "FriendlyName", friendlyName, odata.Top, odata.Skip, orderBy, tenantID)
 
 	case tags != "":
-		items, err = dr.getByColumnOrTags(c, "Tags", tags, odata.Top, odata.Skip, tenantID)
+		items, err = dr.getByColumnOrTags(c, "Tags", tags, odata.Top, odata.Skip, orderBy, tenantID)
 
 	// "activated" means managed: any device not left in Discovered, including
 	// legacy devices with no discovery information.
 	case activated == "true":
-		items, err = dr.t.GetActivated(ctx, odata.Top, odata.Skip, tenantID)
+		items, err = dr.t.GetActivated(ctx, odata.Top, odata.Skip, orderBy, tenantID)
 
 	case discovered == "true":
-		items, err = dr.t.GetDiscovered(ctx, odata.Top, odata.Skip, tenantID)
+		items, err = dr.t.GetDiscovered(ctx, odata.Top, odata.Skip, orderBy, tenantID)
 
 	default:
-		items, err = dr.t.Get(ctx, odata.Top, odata.Skip, tenantID)
+		items, err = dr.t.Get(ctx, odata.Top, odata.Skip, orderBy, tenantID)
 	}
 
 	if err != nil {
@@ -205,14 +211,16 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 	}
 }
 
-func (dr *deviceRoutes) getByColumnOrTags(c *gin.Context, column, value string, limit, skip int, tenantID string) ([]dto.Device, error) {
+// getByColumnOrTags looks devices up by tags (paged and ordered) or by an exact
+// host or friendly name match, which returns the few matching rows unordered.
+func (dr *deviceRoutes) getByColumnOrTags(c *gin.Context, column, value string, limit, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
 	var items []dto.Device
 
 	var err error
 
 	ctx := c.Request.Context()
 	if column == "Tags" {
-		items, err = dr.t.GetByTags(ctx, value, c.Query("method"), limit, skip, tenantID)
+		items, err = dr.t.GetByTags(ctx, value, c.Query("method"), limit, skip, orderBy, tenantID)
 	} else {
 		items, err = dr.t.GetByColumn(ctx, column, value, tenantID)
 	}

@@ -71,7 +71,7 @@ func (r *DeviceRepo) GetCount(ctx context.Context, tenantID string) (int, error)
 	return int(n), nil
 }
 
-func (r *DeviceRepo) Get(ctx context.Context, top, skip int, tenantID string) ([]entity.Device, error) {
+func (r *DeviceRepo) Get(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
 	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
 		return []entity.Device{}, nil
 	}
@@ -86,19 +86,7 @@ func (r *DeviceRepo) Get(ctx context.Context, top, skip int, tenantID string) ([
 		offset = int64(skip)
 	}
 
-	cur, err := r.col.Find(ctx, bson.M{fieldTenantID: tenantID},
-		options.Find().SetSort(bson.D{{Key: fieldGUID, Value: 1}}).SetLimit(limit).SetSkip(offset))
-	if err != nil {
-		return nil, errDeviceDatabase.Wrap("Get", "Find", err)
-	}
-	defer cur.Close(ctx)
-
-	devs := make([]entity.Device, 0)
-	if err := cur.All(ctx, &devs); err != nil {
-		return nil, errDeviceDatabase.Wrap("Get", "Cursor.All", err)
-	}
-
-	return devs, nil
+	return r.findSorted(ctx, "Get", bson.M{fieldTenantID: tenantID}, orderBy, limit, offset)
 }
 
 func (r *DeviceRepo) GetByID(ctx context.Context, guid, tenantID string) (*entity.Device, error) {
@@ -183,7 +171,7 @@ func (r *DeviceRepo) GetDistinctTags(ctx context.Context, tenantID string) ([]st
 	return out, nil
 }
 
-func (r *DeviceRepo) GetByTags(ctx context.Context, tags []string, method string, limit, offset int, tenantID string) ([]entity.Device, error) {
+func (r *DeviceRepo) GetByTags(ctx context.Context, tags []string, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
 	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
 		return []entity.Device{}, nil
 	}
@@ -215,19 +203,7 @@ func (r *DeviceRepo) GetByTags(ctx context.Context, tags []string, method string
 		off = int64(offset)
 	}
 
-	cur, err := r.col.Find(ctx, filter,
-		options.Find().SetSort(bson.D{{Key: fieldGUID, Value: 1}}).SetLimit(lim).SetSkip(off))
-	if err != nil {
-		return nil, errDeviceDatabase.Wrap("GetByTags", "Find", err)
-	}
-	defer cur.Close(ctx)
-
-	devs := make([]entity.Device, 0)
-	if err := cur.All(ctx, &devs); err != nil {
-		return nil, errDeviceDatabase.Wrap("GetByTags", "Cursor.All", err)
-	}
-
-	return devs, nil
+	return r.findSorted(ctx, "GetByTags", filter, orderBy, lim, off)
 }
 
 func (r *DeviceRepo) Delete(ctx context.Context, guid, tenantID string) (bool, error) {
@@ -403,21 +379,21 @@ func discoveredFilter(tenantID string) bson.M {
 }
 
 // GetActivated returns managed devices: anything not left in Discovered.
-func (r *DeviceRepo) GetActivated(ctx context.Context, top, skip int, tenantID string) ([]entity.Device, error) {
+func (r *DeviceRepo) GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
 	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
 		return []entity.Device{}, nil
 	}
 
-	return r.findFiltered(ctx, "GetActivated", activatedFilter(tenantID), top, skip)
+	return r.findFiltered(ctx, "GetActivated", activatedFilter(tenantID), top, skip, orderBy)
 }
 
 // GetDiscovered returns devices found by discovery that have not been moved to Managed.
-func (r *DeviceRepo) GetDiscovered(ctx context.Context, top, skip int, tenantID string) ([]entity.Device, error) {
+func (r *DeviceRepo) GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
 	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
 		return []entity.Device{}, nil
 	}
 
-	return r.findFiltered(ctx, "GetDiscovered", discoveredFilter(tenantID), top, skip)
+	return r.findFiltered(ctx, "GetDiscovered", discoveredFilter(tenantID), top, skip, orderBy)
 }
 
 // GetDeviceStateCounts returns the number of activated and discovered devices for a tenant.
@@ -439,8 +415,8 @@ func (r *DeviceRepo) GetDeviceStateCounts(ctx context.Context, tenantID string) 
 	return int(activatedCount), int(discoveredCount), nil
 }
 
-// findFiltered runs a paginated device query for an arbitrary filter (sorted by guid).
-func (r *DeviceRepo) findFiltered(ctx context.Context, op string, filter bson.M, top, skip int) ([]entity.Device, error) {
+// findFiltered runs a paginated, ordered device query for an arbitrary filter.
+func (r *DeviceRepo) findFiltered(ctx context.Context, op string, filter bson.M, top, skip int, orderBy entity.DeviceOrderBy) ([]entity.Device, error) {
 	limit := int64(DefaultTop)
 	if top > 0 {
 		limit = int64(top)
@@ -451,11 +427,30 @@ func (r *DeviceRepo) findFiltered(ctx context.Context, op string, filter bson.M,
 		offset = int64(skip)
 	}
 
-	cur, err := r.col.Find(ctx, filter,
-		options.Find().SetSort(bson.D{{Key: fieldGUID, Value: 1}}).SetLimit(limit).SetSkip(offset))
+	return r.findSorted(ctx, op, filter, orderBy, limit, offset)
+}
+
+// findSorted runs one page of a device list in the requested order. A limit of
+// zero means no limit. Host name order goes through an aggregation on a
+// lowercased copy of the field: a collation would also make the tenant filter
+// case-insensitive, so it is never used here.
+func (r *DeviceRepo) findSorted(ctx context.Context, op string, filter bson.M, orderBy entity.DeviceOrderBy, limit, offset int64) ([]entity.Device, error) {
+	var (
+		cur *mongo.Cursor
+		err error
+	)
+
+	if orderBy.Column() == string(entity.DeviceSortHostname) {
+		cur, err = r.col.Aggregate(ctx, hostnameSortPipeline(filter, orderBy.Descending, limit, offset))
+	} else {
+		cur, err = r.col.Find(ctx, filter,
+			options.Find().SetSort(deviceSort(orderBy)).SetLimit(limit).SetSkip(offset))
+	}
+
 	if err != nil {
 		return nil, errDeviceDatabase.Wrap(op, "Find", err)
 	}
+
 	defer cur.Close(ctx)
 
 	devs := make([]entity.Device, 0)
@@ -464,4 +459,48 @@ func (r *DeviceRepo) findFiltered(ctx context.Context, op string, filter bson.M,
 	}
 
 	return devs, nil
+}
+
+// deviceSort turns a device sort order into a Mongo sort document. The key
+// comes from entity.DeviceOrderBy.Column, an allowlist, and guid breaks ties
+// so paging stays stable.
+func deviceSort(orderBy entity.DeviceOrderBy) bson.D {
+	dir := 1
+	if orderBy.Descending {
+		dir = -1
+	}
+
+	sort := bson.D{{Key: orderBy.Column(), Value: dir}}
+	if orderBy.TieBreak() {
+		sort = append(sort, bson.E{Key: fieldGUID, Value: 1})
+	}
+
+	return sort
+}
+
+// hostnameSortKey is the temporary field holding the lowercased host name.
+const hostnameSortKey = "hostnamesortkey"
+
+// hostnameSortPipeline orders matching devices by host name ignoring case,
+// matching LOWER(hostname) in the SQL repo, with guid breaking ties. The
+// filter is matched with the default binary comparison. A limit of zero
+// means no limit.
+func hostnameSortPipeline(filter bson.M, descending bool, limit, offset int64) mongo.Pipeline {
+	dir := 1
+	if descending {
+		dir = -1
+	}
+
+	pipeline := mongo.Pipeline{
+		{{Key: "$match", Value: filter}},
+		{{Key: "$addFields", Value: bson.D{{Key: hostnameSortKey, Value: bson.D{{Key: "$toLower", Value: "$" + string(entity.DeviceSortHostname)}}}}}},
+		{{Key: "$sort", Value: bson.D{{Key: hostnameSortKey, Value: dir}, {Key: fieldGUID, Value: 1}}}},
+		{{Key: "$skip", Value: offset}},
+	}
+
+	if limit > 0 {
+		pipeline = append(pipeline, bson.D{{Key: "$limit", Value: limit}})
+	}
+
+	return append(pipeline, bson.D{{Key: "$project", Value: bson.D{{Key: hostnameSortKey, Value: 0}}}})
 }

@@ -148,7 +148,7 @@ func TestDeviceRepo_Get(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.Get(context.Background(), 10, 0, "t1")
+	rows, err := repo.Get(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 }
@@ -165,7 +165,7 @@ func TestDeviceRepo_GetActivated(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetActivated(context.Background(), 10, 0, "t1")
+	rows, err := repo.GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "g1", rows[0].GUID)
@@ -183,7 +183,7 @@ func TestDeviceRepo_GetDiscovered(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetDiscovered(context.Background(), 10, 0, "t1")
+	rows, err := repo.GetDiscovered(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "g2", rows[0].GUID)
@@ -215,7 +215,7 @@ func TestDeviceRepo_GetActivated_InvalidTenant(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetActivated(context.Background(), 10, 0, "bad tenant!")
+	rows, err := repo.GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "bad tenant!")
 	require.NoError(t, err)
 	require.Empty(t, rows)
 }
@@ -275,7 +275,7 @@ func TestDeviceRepo_GetByTags_OR(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetByTags(context.Background(), []string{"lab"}, "OR", 10, 0, "t1")
+	rows, err := repo.GetByTags(context.Background(), []string{"lab"}, "OR", 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "g1", rows[0].GUID)
@@ -295,7 +295,7 @@ func TestDeviceRepo_GetByTags_AND(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetByTags(context.Background(), []string{"lab", "gpu"}, "AND", 10, 0, "t1")
+	rows, err := repo.GetByTags(context.Background(), []string{"lab", "gpu"}, "AND", 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 }
@@ -395,4 +395,24 @@ func TestDeviceRepo_Delete_NoMatch(t *testing.T) {
 	ok, err := repo.Delete(context.Background(), "ghost", "t1")
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+func TestDeviceRepo_Get_OrderByHostname(t *testing.T) {
+	t.Parallel()
+
+	db, md := newMockedDB(t)
+
+	// An aggregate reply has the same cursor shape as a find reply.
+	md.AddResponses(findResponse(
+		"testdb."+mongo.CollectionDevices,
+		bson.D{{Key: "guid", Value: "g2"}, {Key: "hostname", Value: "alpha"}, {Key: "tenantid", Value: "t1"}},
+		bson.D{{Key: "guid", Value: "g1"}, {Key: "hostname", Value: "Bravo"}, {Key: "tenantid", Value: "t1"}},
+	))
+
+	repo := mongo.NewDeviceRepo(db)
+
+	rows, err := repo.Get(context.Background(), 10, 0, entity.DeviceOrderBy{Field: entity.DeviceSortHostname}, "t1")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, "alpha", rows[0].Hostname)
 }

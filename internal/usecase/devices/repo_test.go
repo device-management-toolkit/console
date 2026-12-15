@@ -127,7 +127,7 @@ func TestGet(t *testing.T) {
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				repo.EXPECT().
-					Get(context.Background(), 10, 0, "tenant-id-456").
+					Get(context.Background(), 10, 0, entity.DeviceOrderBy{}, "tenant-id-456").
 					Return(testDevices, nil)
 			},
 			res: testDeviceDTOs,
@@ -140,7 +140,7 @@ func TestGet(t *testing.T) {
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				repo.EXPECT().
-					Get(context.Background(), 5, 0, "tenant-id-456").
+					Get(context.Background(), 5, 0, entity.DeviceOrderBy{}, "tenant-id-456").
 					Return(nil, devices.ErrDatabase)
 			},
 			res: []dto.Device(nil),
@@ -153,7 +153,7 @@ func TestGet(t *testing.T) {
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				repo.EXPECT().
-					Get(context.Background(), 10, 20, "tenant-id-456").
+					Get(context.Background(), 10, 20, entity.DeviceOrderBy{}, "tenant-id-456").
 					Return([]entity.Device{}, nil)
 			},
 			res: []dto.Device{},
@@ -170,7 +170,7 @@ func TestGet(t *testing.T) {
 
 			tc.mock(repo, management)
 
-			results, err := useCase.Get(context.Background(), tc.top, tc.skip, tc.tenantID)
+			results, err := useCase.Get(context.Background(), tc.top, tc.skip, entity.DeviceOrderBy{}, tc.tenantID)
 
 			require.Equal(t, tc.res, results)
 
@@ -197,7 +197,7 @@ func TestGetActivated(t *testing.T) {
 			skip:     0,
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetActivated(context.Background(), 10, 0, "tenant-id-456").Return(testDevices, nil)
+				repo.EXPECT().GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(testDevices, nil)
 			},
 			res: testDeviceDTOs,
 			err: nil,
@@ -208,7 +208,7 @@ func TestGetActivated(t *testing.T) {
 			skip:     0,
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetActivated(context.Background(), 5, 0, "tenant-id-456").Return(nil, devices.ErrDatabase)
+				repo.EXPECT().GetActivated(context.Background(), 5, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(nil, devices.ErrDatabase)
 			},
 			res: []dto.Device(nil),
 			err: devices.ErrDatabase,
@@ -224,7 +224,7 @@ func TestGetActivated(t *testing.T) {
 
 			tc.mock(repo, management)
 
-			results, err := useCase.GetActivated(context.Background(), tc.top, tc.skip, tc.tenantID)
+			results, err := useCase.GetActivated(context.Background(), tc.top, tc.skip, entity.DeviceOrderBy{}, tc.tenantID)
 
 			require.Equal(t, tc.res, results)
 
@@ -251,7 +251,7 @@ func TestGetDiscovered(t *testing.T) {
 			skip:     0,
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetDiscovered(context.Background(), 10, 0, "tenant-id-456").Return(testDevices, nil)
+				repo.EXPECT().GetDiscovered(context.Background(), 10, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(testDevices, nil)
 			},
 			res: testDeviceDTOs,
 			err: nil,
@@ -262,7 +262,7 @@ func TestGetDiscovered(t *testing.T) {
 			skip:     0,
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetDiscovered(context.Background(), 5, 0, "tenant-id-456").Return(nil, devices.ErrDatabase)
+				repo.EXPECT().GetDiscovered(context.Background(), 5, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(nil, devices.ErrDatabase)
 			},
 			res: []dto.Device(nil),
 			err: devices.ErrDatabase,
@@ -278,7 +278,7 @@ func TestGetDiscovered(t *testing.T) {
 
 			tc.mock(repo, management)
 
-			results, err := useCase.GetDiscovered(context.Background(), tc.top, tc.skip, tc.tenantID)
+			results, err := useCase.GetDiscovered(context.Background(), tc.top, tc.skip, entity.DeviceOrderBy{}, tc.tenantID)
 
 			require.Equal(t, tc.res, results)
 
@@ -1353,4 +1353,31 @@ func TestUpdateWithCredentialsManagesDiscoveredDevice(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestListsPassOrderByToRepo(t *testing.T) {
+	t.Parallel()
+
+	orderBy := entity.DeviceOrderBy{Field: entity.DeviceSortHostname, Descending: true}
+	rows := []entity.Device{{GUID: "guid-1", TenantID: "t1"}}
+	ctx := context.Background()
+
+	useCase, repo, _ := devicesTest(t)
+
+	repo.EXPECT().Get(ctx, 5, 10, orderBy, "t1").Return(rows, nil)
+	repo.EXPECT().GetActivated(ctx, 5, 10, orderBy, "t1").Return(rows, nil)
+	repo.EXPECT().GetDiscovered(ctx, 5, 10, orderBy, "t1").Return(rows, nil)
+	repo.EXPECT().GetByTags(ctx, []string{"a", "b"}, "AND", 5, 10, orderBy, "t1").Return(rows, nil)
+
+	_, err := useCase.Get(ctx, 5, 10, orderBy, "t1")
+	require.NoError(t, err)
+
+	_, err = useCase.GetActivated(ctx, 5, 10, orderBy, "t1")
+	require.NoError(t, err)
+
+	_, err = useCase.GetDiscovered(ctx, 5, 10, orderBy, "t1")
+	require.NoError(t, err)
+
+	_, err = useCase.GetByTags(ctx, "a,b", "AND", 5, 10, orderBy, "t1")
+	require.NoError(t, err)
 }

@@ -30,8 +30,8 @@ func (uc *UseCase) GetCount(ctx context.Context, tenantID string) (int, error) {
 	return count, nil
 }
 
-func (uc *UseCase) Get(ctx context.Context, top, skip int, tenantID string) ([]dto.Device, error) {
-	data, err := uc.repo.Get(ctx, top, skip, tenantID)
+func (uc *UseCase) Get(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
+	data, err := uc.repo.Get(ctx, top, skip, orderBy, tenantID)
 	if err != nil {
 		return nil, ErrDatabase.Wrap("Get", "uc.repo.Get", err)
 	}
@@ -94,8 +94,8 @@ func (uc *UseCase) entitiesToDTOs(data []entity.Device) ([]dto.Device, error) {
 	return d1, nil
 }
 
-func (uc *UseCase) GetActivated(ctx context.Context, top, skip int, tenantID string) ([]dto.Device, error) {
-	data, err := uc.repo.GetActivated(ctx, top, skip, tenantID)
+func (uc *UseCase) GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
+	data, err := uc.repo.GetActivated(ctx, top, skip, orderBy, tenantID)
 	if err != nil {
 		return nil, ErrDatabase.Wrap("GetActivated", "uc.repo.GetActivated", err)
 	}
@@ -103,8 +103,8 @@ func (uc *UseCase) GetActivated(ctx context.Context, top, skip int, tenantID str
 	return uc.entitiesToDTOs(data)
 }
 
-func (uc *UseCase) GetDiscovered(ctx context.Context, top, skip int, tenantID string) ([]dto.Device, error) {
-	data, err := uc.repo.GetDiscovered(ctx, top, skip, tenantID)
+func (uc *UseCase) GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
+	data, err := uc.repo.GetDiscovered(ctx, top, skip, orderBy, tenantID)
 	if err != nil {
 		return nil, ErrDatabase.Wrap("GetDiscovered", "uc.repo.GetDiscovered", err)
 	}
@@ -213,10 +213,10 @@ func (uc *UseCase) GetDistinctTags(ctx context.Context, tenantID string) ([]stri
 	return allTags, nil
 }
 
-func (uc *UseCase) GetByTags(ctx context.Context, tags, method string, limit, offset int, tenantID string) ([]dto.Device, error) {
+func (uc *UseCase) GetByTags(ctx context.Context, tags, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
 	splitTags := strings.Split(tags, ",")
 
-	data, err := uc.repo.GetByTags(ctx, splitTags, method, limit, offset, tenantID)
+	data, err := uc.repo.GetByTags(ctx, splitTags, method, limit, offset, orderBy, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("DevicesUseCase - GetByTags - uc.repo.GetByTags: %w", err)
 	}
