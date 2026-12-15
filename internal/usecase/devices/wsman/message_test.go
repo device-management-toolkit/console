@@ -277,3 +277,82 @@ func TestSetupWsmanClientSlowDeviceDoesNotDelayOthers(t *testing.T) { //nolint:p
 		t.Fatal("a slow device is still delaying every other device's setup (#1247)")
 	}
 }
+
+// shortExpiry makes cached connections expire quickly for one test.
+func shortExpiry(t *testing.T) time.Duration {
+	t.Helper()
+
+	if config.ConsoleConfig == nil {
+		config.ConsoleConfig = &config.Config{}
+
+		t.Cleanup(func() { config.ConsoleConfig = nil })
+	}
+
+	orig := expireAfter
+	expireAfter = 50 * time.Millisecond
+
+	t.Cleanup(func() { expireAfter = orig })
+
+	return expireAfter
+}
+
+// A direct connection's expiry must only remove that connection. When the
+// device connects over CIRA before the expiry fires, the CIRA connection is
+// the one cached for the device and has to stay.
+func TestDirectConnectionExpiryKeepsNewerCIRAConnection(t *testing.T) { //nolint:paralleltest // mutates package-level state (expireAfter, connections)
+	const guid = "expiry-direct-then-cira"
+
+	expiry := shortExpiry(t)
+
+	t.Cleanup(func() { RemoveConnection(guid) })
+
+	g := NewGoWSMANMessages(logger.New("error"), nil)
+
+	direct, _ := g.setupWsmanClientInternal(entity.Device{GUID: guid, Hostname: "192.0.2.1"}, false, false)
+	require.True(t, GetConnectionEntry(guid) == direct, "the direct connection is cached")
+
+	cira := &ConnectionEntry{IsCIRA: true, Timer: time.NewTimer(time.Hour)}
+	SetConnectionEntry(guid, cira)
+
+	time.Sleep(4 * expiry)
+
+	require.True(t, GetConnectionEntry(guid) == cira, "the direct connection's expiry removed the CIRA connection")
+}
+
+// Setting up a client for a device that is cached over CIRA must not arm an
+// expiry for it: the CIRA connection lives until the device disconnects.
+func TestSetupOverCachedCIRAConnectionDoesNotExpireIt(t *testing.T) { //nolint:paralleltest // mutates package-level state (expireAfter, connections)
+	const guid = "expiry-cira-reuse"
+
+	expiry := shortExpiry(t)
+
+	t.Cleanup(func() { RemoveConnection(guid) })
+
+	cira := &ConnectionEntry{IsCIRA: true, Timer: time.NewTimer(time.Hour)}
+	SetConnectionEntry(guid, cira)
+
+	g := NewGoWSMANMessages(logger.New("error"), nil)
+
+	got, _ := g.setupWsmanClientInternal(entity.Device{GUID: guid, Hostname: "192.0.2.1"}, false, false)
+	require.True(t, got == cira, "the cached CIRA connection is reused")
+
+	time.Sleep(4 * expiry)
+
+	require.True(t, GetConnectionEntry(guid) == cira, "setting up a client expired the CIRA connection")
+}
+
+// An expired direct connection is still removed.
+func TestDirectConnectionExpires(t *testing.T) { //nolint:paralleltest // mutates package-level state (expireAfter, connections)
+	const guid = "expiry-direct"
+
+	expiry := shortExpiry(t)
+
+	t.Cleanup(func() { RemoveConnection(guid) })
+
+	g := NewGoWSMANMessages(logger.New("error"), nil)
+
+	direct, _ := g.setupWsmanClientInternal(entity.Device{GUID: guid, Hostname: "192.0.2.1"}, false, false)
+	require.True(t, GetConnectionEntry(guid) == direct, "the direct connection is cached")
+
+	require.Eventually(t, func() bool { return GetConnectionEntry(guid) == nil }, 40*expiry, expiry)
+}
