@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -951,4 +952,185 @@ func TestReadEnv_EmptyJWTKeyIsNotRejected(t *testing.T) {
 	t.Parallel()
 
 	require.NoError(t, cleanenv.ReadEnv(defaultConfig()))
+}
+
+const ciraCertTestJWTKey = "test-jwt-key-for-cira-cert-testing"
+
+func writeCIRACertConfig(t *testing.T, body string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+	return path
+}
+
+func TestLoadConfig_CIRACertDefaults(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+
+	path := writeCIRACertConfig(t, "app:\n  name: console\n")
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, DefaultCIRACertKeySize, int(cfg.CIRACertKeySize))
+	assert.Equal(t, 3072, int(cfg.CIRACertKeySize))
+	assert.False(t, cfg.CIRACertReissueEnabled)
+}
+
+func TestLoadConfig_CIRACertFromFile(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+
+	path := writeCIRACertConfig(t, "app:\n  cira_cert_key_size: 3072\n  cira_cert_reissue_enabled: true\n")
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, 3072, int(cfg.CIRACertKeySize))
+	assert.True(t, cfg.CIRACertReissueEnabled)
+}
+
+func TestLoadConfig_CIRACertFromEnvironment(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+
+	path := writeCIRACertConfig(t, "app:\n  cira_cert_key_size: 3072\n  cira_cert_reissue_enabled: false\n")
+
+	t.Setenv("APP_CIRA_CERT_KEY_SIZE", "2048")
+	t.Setenv("APP_CIRA_CERT_REISSUE_ENABLED", "true")
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, 2048, int(cfg.CIRACertKeySize))
+	assert.True(t, cfg.CIRACertReissueEnabled)
+}
+
+func TestLoadConfig_CIRACertAllowedSizes(t *testing.T) {
+	for _, size := range []string{"2048", "3072", "4096"} {
+		t.Run(size, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+
+			path := writeCIRACertConfig(t, "app:\n  name: console\n")
+
+			t.Setenv("APP_CIRA_CERT_KEY_SIZE", size)
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg))
+
+			assert.Equal(t, size, strconv.Itoa(int(cfg.CIRACertKeySize)))
+		})
+	}
+}
+
+func TestLoadConfig_CIRACertInvalidSizeFallsBackToDefault(t *testing.T) {
+	for _, size := range []string{"0", "-1", "1024", "2049", "5000", "8192"} {
+		t.Run("file "+size, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+
+			path := writeCIRACertConfig(t, "app:\n  cira_cert_key_size: "+size+"\n")
+
+			var logs bytes.Buffer
+
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg))
+
+			assert.Equal(t, DefaultCIRACertKeySize, int(cfg.CIRACertKeySize))
+			assert.Contains(t, logs.String(), "app.cira_cert_key_size "+size+" is not one of")
+		})
+
+		t.Run("environment "+size, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+
+			path := writeCIRACertConfig(t, "app:\n  name: console\n")
+
+			t.Setenv("APP_CIRA_CERT_KEY_SIZE", size)
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg))
+
+			assert.Equal(t, DefaultCIRACertKeySize, int(cfg.CIRACertKeySize))
+		})
+	}
+}
+
+func TestIsAllowedCIRACertKeySize(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, IsAllowedCIRACertKeySize(2048))
+	assert.True(t, IsAllowedCIRACertKeySize(3072))
+	assert.True(t, IsAllowedCIRACertKeySize(4096))
+	assert.False(t, IsAllowedCIRACertKeySize(0))
+	assert.False(t, IsAllowedCIRACertKeySize(1024))
+	assert.False(t, IsAllowedCIRACertKeySize(8192))
+}
+
+func TestLoadConfig_CIRACertNonNumericSizeFallsBackToDefault(t *testing.T) {
+	for _, value := range []string{"abc", "4096bits", "4k"} {
+		t.Run("file "+value, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+
+			path := writeCIRACertConfig(t, "app:\n  cira_cert_key_size: "+value+"\n")
+
+			var logs bytes.Buffer
+
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg), "a non-numeric size must not stop startup")
+
+			assert.Equal(t, DefaultCIRACertKeySize, int(cfg.CIRACertKeySize))
+			assert.Contains(t, logs.String(), `app.cira_cert_key_size "`+value+`" is not a number; using 3072`)
+		})
+
+		t.Run("environment "+value, func(t *testing.T) {
+			t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+			t.Setenv("APP_CIRA_CERT_KEY_SIZE", value)
+
+			path := writeCIRACertConfig(t, "app:\n  cira_cert_key_size: 3072\n")
+
+			var logs bytes.Buffer
+
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			cfg := defaultConfig()
+			require.NoError(t, loadConfig(path, cfg), "a non-numeric size must not stop startup")
+
+			assert.Equal(t, DefaultCIRACertKeySize, int(cfg.CIRACertKeySize))
+			assert.Contains(t, logs.String(), "is not a number; using 3072")
+		})
+	}
+}
+
+func TestLoadConfig_CIRACertQuotedNumberIsAccepted(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+
+	path := writeCIRACertConfig(t, "app:\n  cira_cert_key_size: \"3072\"\n")
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, 3072, int(cfg.CIRACertKeySize))
+}
+
+func TestLoadConfig_CIRACertSizeThatIsNotAScalarFallsBackToDefault(t *testing.T) {
+	t.Setenv("AUTH_JWT_KEY", ciraCertTestJWTKey)
+
+	path := writeCIRACertConfig(t, "app:\n  cira_cert_key_size: [4096]\n")
+
+	var logs bytes.Buffer
+
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	cfg := defaultConfig()
+	require.NoError(t, loadConfig(path, cfg))
+
+	assert.Equal(t, DefaultCIRACertKeySize, int(cfg.CIRACertKeySize))
+	assert.Contains(t, logs.String(), "app.cira_cert_key_size must be a single number; using 3072")
+	assert.NotContains(t, logs.String(), `"" is not a number`)
 }

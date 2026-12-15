@@ -23,6 +23,9 @@ type PackageRequest struct {
 	// ServerURL is the base URL rpc-go is pointed at, e.g.
 	// "https://console.example.com:8181". Empty falls back to the listen address.
 	ServerURL string `json:"serverUrl" binding:"omitempty,url"`
+	// SkipAMTCertCheck lets rpc-go connect to AMT over TLS without verifying
+	// AMT's certificate, e.g. when AMT uses a self-signed one.
+	SkipAMTCertCheck bool `json:"skipAmtCertCheck"`
 }
 
 // RPCAsset is one downloadable build for a release.

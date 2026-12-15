@@ -3,9 +3,11 @@ package packaging
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +49,9 @@ type Service struct {
 	l          logger.Interface
 	githubBase string
 	tags       CredentialTagger
+	certRoots  *x509.CertPool // trust roots for Console's own cert; nil is the system pool
+	// servedCert is the chain Console serves, read once like the listener does.
+	servedCert []*x509.Certificate
 }
 
 // CredentialTagger returns the tag that binds a token to the stored administrator
@@ -83,6 +88,7 @@ func New(cfg *config.Config, l logger.Interface) *Service {
 		cfg:        cfg,
 		l:          l,
 		githubBase: githubDefaultBase,
+		servedCert: loadServedCert(cfg.TLS.CertFile),
 	}
 }
 
@@ -282,9 +288,14 @@ func (s *Service) buildConfigInputs(req dto.PackageRequest, tenantID string) (co
 		base = fmt.Sprintf("%s://%s:%s", listenerScheme(s.cfg.TLS.Enabled), host, s.cfg.Port)
 	}
 
-	// Without a configured cert the listener serves a generated self-signed one,
-	// which rpc-go cannot chain to a trusted root.
-	skipCertCheck := s.cfg.TLS.Enabled && s.cfg.TLS.CertFile == ""
+	// rpc-go checks Console's cert only when Console serves TLS; skip that check
+	// unless the cert would pass it for the host the package points at.
+	host := ""
+	if u, err := url.Parse(base); err == nil {
+		host = u.Hostname()
+	}
+
+	skipCertCheck := s.cfg.TLS.Enabled && !servedCertTrusted(s.servedCert, host, s.certRoots)
 
 	in := configInputs{
 		AuthEndpoint:    base + "/api/v1/authorize",
