@@ -33,7 +33,11 @@ type fakeObjectStore struct {
 	objects map[string]map[string]string
 	setErr  error
 	sets    []string
+	// createOnly rejects writes to a key that already exists, like a store policy that allows create but not update.
+	createOnly bool
 }
+
+var errUpdateDenied = errors.New("permission denied: update not allowed")
 
 func newFakeStore() *fakeObjectStore {
 	return &fakeObjectStore{objects: map[string]map[string]string{}}
@@ -55,6 +59,10 @@ func (f *fakeObjectStore) GetObject(key string) (map[string]string, error) {
 func (f *fakeObjectStore) SetObject(key string, data map[string]string) error {
 	if f.setErr != nil {
 		return f.setErr
+	}
+
+	if _, exists := f.objects[key]; exists && f.createOnly {
+		return errUpdateDenied
 	}
 
 	f.sets = append(f.sets, key)
@@ -512,6 +520,53 @@ func TestLeaf_ReissueStillServesWhenTheStoreCannotBeWritten(t *testing.T) { //no
 		assert.Equal(t, cert.Raw, next.Raw)
 		assert.NotContains(t, logs.String(), "Reissuing")
 	})
+}
+
+// The leaf on disk must not be synced to the secret store before the reissue decision: a store that allows create
+// but not update would keep the old leaf, and the store is read first on the next start.
+func TestLeaf_ReissueFromLocalFilesDoesNotSyncTheOldLeafFirst(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	stored, key := testLeaf(t, 2048)
+	certPath, keyPath := leafPaths()
+	writeFiles(t, certPath, keyPath, stored, key)
+
+	store := newFakeStore()
+	store.createOnly = true
+
+	cert, _, err := loadLeaf(store, root, true, 3072)
+	require.NoError(t, err)
+
+	assert.Equal(t, 3072, KeySize(cert))
+	assert.Equal(t, []string{"certs/webserver-" + testCN}, store.sets)
+	assert.Equal(t, cert.Raw, store.stored(t, "webserver-"+testCN).Raw)
+
+	logs := captureLog(t)
+
+	next, _, err := loadLeaf(store, root, true, 3072)
+	require.NoError(t, err)
+
+	assert.Equal(t, cert.Raw, next.Raw)
+	assert.NotContains(t, logs.String(), "Reissuing")
+}
+
+// Without a reissue, a leaf loaded from the local files is still synced to the secret store.
+func TestLeaf_LocalFilesLeafIsSyncedWhenNotReissued(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	defer setupConfigDir(t)()
+
+	root := testRoot(t)
+	stored, key := testLeaf(t, 3072)
+	certPath, keyPath := leafPaths()
+	writeFiles(t, certPath, keyPath, stored, key)
+
+	store := newFakeStore()
+
+	cert, _, err := loadLeaf(store, root, true, 3072)
+	require.NoError(t, err)
+
+	assert.Equal(t, stored.Raw, cert.Raw)
+	assert.Equal(t, stored.Raw, store.stored(t, "webserver-"+testCN).Raw)
 }
 
 func TestLeaf_UnsupportedConfiguredSize(t *testing.T) { //nolint:paralleltest // uses os.Chdir

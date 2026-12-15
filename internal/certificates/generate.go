@@ -360,11 +360,15 @@ func LoadOrGenerateWebServerCertificateWithVault(store security.Storager, rootCe
 	}
 
 	// Try local files as fallback
-	cert, key, err := tryLoadWebServerCertFromFiles(store, certName, certPath, keyPath)
+	cert, key, err := tryLoadWebServerCertFromFiles(certPath, keyPath)
 	if err == nil {
+		// Decide on reissue before syncing: uploading the old leaf first could leave it in a store that allows
+		// creates but not updates, and the store is read first on the next start.
 		if needsReissue(cert, opts) {
 			return reissueWebServerCert(store, false, rootCert, certName, cert, addThumbPrintToName, commonName, country, organization, opts.KeySize)
 		}
+
+		syncWebServerCertToStore(store, certName, cert, key)
 
 		return cert, key, nil
 	}
@@ -469,8 +473,8 @@ func verifyRootKey(root CertAndKeyType) error {
 	return nil
 }
 
-// tryLoadWebServerCertFromFiles attempts to load web server certificate from local files and sync to vault.
-func tryLoadWebServerCertFromFiles(store security.Storager, certName, certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
+// tryLoadWebServerCertFromFiles attempts to load the web server certificate from local files.
+func tryLoadWebServerCertFromFiles(certPath, keyPath string) (*x509.Certificate, *rsa.PrivateKey, error) {
 	_, certErr := os.Stat(certPath)
 	_, keyErr := os.Stat(keyPath)
 
@@ -487,16 +491,20 @@ func tryLoadWebServerCertFromFiles(store security.Storager, certName, certPath, 
 
 	log.Println("Web server certificate loaded from local files")
 
-	// Sync to Vault for future use
-	if store != nil {
-		if syncErr := SaveCertificateToStore(store, certName, cert, key); syncErr != nil {
-			log.Printf("Warning: Failed to sync web server certificate to Vault: %v", syncErr)
-		} else {
-			log.Println("Web server certificate synced to Vault")
-		}
+	return cert, key, nil
+}
+
+// syncWebServerCertToStore copies a web server certificate loaded from local files to Vault for future use.
+func syncWebServerCertToStore(store security.Storager, certName string, cert *x509.Certificate, key *rsa.PrivateKey) {
+	if store == nil {
+		return
 	}
 
-	return cert, key, nil
+	if syncErr := SaveCertificateToStore(store, certName, cert, key); syncErr != nil {
+		log.Printf("Warning: Failed to sync web server certificate to Vault: %v", syncErr)
+	} else {
+		log.Println("Web server certificate synced to Vault")
+	}
 }
 
 // generateAndStoreWebServerCert generates a new web server certificate and stores it.
