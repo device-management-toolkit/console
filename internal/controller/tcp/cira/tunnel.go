@@ -4,11 +4,16 @@ package cira
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/apf"
@@ -35,6 +40,7 @@ var ErrChannelOpenFailed = errors.New("channel open failed")
 
 type Server struct {
 	certificates tls.Certificate
+	leafKeySize  int
 	notify       chan error
 	listener     net.Listener
 	devices      devices.Feature
@@ -49,6 +55,7 @@ func NewServer(certFile, keyFile string, d devices.Feature, l logger.Interface) 
 
 	s := &Server{
 		certificates: cert,
+		leafKeySize:  leafKeySize(cert.Leaf), // tls.LoadX509KeyPair sets Leaf
 		notify:       make(chan error, 1),
 		devices:      d,
 		log:          l,
@@ -57,6 +64,29 @@ func NewServer(certFile, keyFile string, d devices.Feature, l logger.Interface) 
 	s.start()
 
 	return s, nil
+}
+
+// leafKeySize returns the RSA modulus size of cert in bits, or 0 if cert is missing or is not an RSA certificate.
+func leafKeySize(cert *x509.Certificate) int {
+	if cert == nil {
+		return 0
+	}
+
+	pub, ok := cert.PublicKey.(*rsa.PublicKey)
+	if !ok || pub == nil || pub.N == nil {
+		return 0
+	}
+
+	return pub.N.BitLen()
+}
+
+// keySizeLabel formats the served leaf size for logs.
+func (s *Server) keySizeLabel() string {
+	if s.leafKeySize > 0 {
+		return fmt.Sprintf("%d-bit", s.leafKeySize)
+	}
+
+	return "unknown"
 }
 
 func (s *Server) start() {
@@ -113,6 +143,66 @@ func (s *Server) ListenAndServe() error {
 	}
 }
 
+// handshake completes the TLS handshake now, rather than on the first read, so the negotiated cipher is logged
+// and a device that aborts it (e.g. AMT 12 refusing a 3072-bit server certificate) leaves a trace.
+func (s *Server) handshake(conn *tls.Conn) bool {
+	// Same bound the first read had, which used to run the handshake implicitly.
+	ctx, cancel := context.WithTimeout(context.Background(), maxIdleTime)
+	defer cancel()
+
+	if err := conn.HandshakeContext(ctx); err != nil {
+		s.logHandshakeFailure(conn, err)
+
+		return false
+	}
+
+	state := conn.ConnectionState()
+
+	// pkg/logger appends args instead of interpolating them, so the message is formatted here.
+	s.log.Info(fmt.Sprintf(
+		"CIRA TLS connection: device=%s, server certificate=%s, protocol=%s, cipher=%s",
+		conn.RemoteAddr(), s.keySizeLabel(), tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite),
+	))
+
+	return true
+}
+
+// logHandshakeFailure warns with the TLS alert a device sent when it rejects the handshake. A bare TCP
+// connect/close (port scan, load balancer health check) sends no alert and is only logged at debug.
+func (s *Server) logHandshakeFailure(conn *tls.Conn, err error) {
+	alertField := ""
+	if code, description, ok := remoteAlert(err); ok {
+		alertField = fmt.Sprintf(", alert=%d (%s)", code, description)
+	}
+
+	message := fmt.Sprintf("CIRA TLS handshake failed: device=%s, server certificate=%s%s, error=%v",
+		conn.RemoteAddr(), s.keySizeLabel(), alertField, err)
+
+	if errors.Is(err, io.EOF) || isConnReset(err) {
+		s.log.Debug(message)
+
+		return
+	}
+
+	s.log.Warn(message)
+}
+
+// remoteAlert returns the TLS alert (RFC 8446 section 6) the device sent to abort the handshake, e.g. 42 bad_certificate.
+// crypto/tls reports it as a *net.OpError with Op "remote error" wrapping its unexported uint8 alert type.
+func remoteAlert(err error) (code uint8, description string, ok bool) {
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "remote error" || opErr.Err == nil {
+		return 0, "", false
+	}
+
+	value := reflect.ValueOf(opErr.Err)
+	if value.Kind() != reflect.Uint8 {
+		return 0, "", false
+	}
+
+	return uint8(value.Uint()), strings.TrimPrefix(opErr.Err.Error(), "tls: "), true //nolint:gosec // G115: Kind is checked to be Uint8 above, so the value fits
+}
+
 type connectionContext struct {
 	conn          net.Conn
 	tlsConn       *tls.Conn
@@ -135,7 +225,11 @@ func (s *Server) handleConnection(conn net.Conn) {
 		return
 	}
 
-	s.log.Debug("New TLS connection from %s", conn.RemoteAddr())
+	s.log.Debug(fmt.Sprintf("New TLS connection from %s", conn.RemoteAddr()))
+
+	if !s.handshake(tlsConn) {
+		return
+	}
 
 	ctx := &connectionContext{
 		conn:    conn,
