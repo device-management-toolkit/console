@@ -417,6 +417,60 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
+func TestUpdateStoresWifiLinksUnderProfileTenant(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo, wifiRepo, profileWifi := profilesTest(t)
+
+	profile := &entity.Profile{
+		ProfileName:  "example-profile",
+		TenantID:     "tenant-id-456",
+		Version:      "1.0.0",
+		DHCPEnabled:  true,
+		AMTPassword:  "encrypted",
+		MEBXPassword: "encrypted",
+	}
+
+	profileDTO := &dto.Profile{
+		ProfileName: "example-profile",
+		TenantID:    "tenant-id-456",
+		Version:     "1.0.0",
+		Tags:        []string{""},
+		DHCPEnabled: true,
+		WiFiConfigs: []dto.ProfileWiFiConfigs{
+			{WirelessProfileName: "wireless-profile-1", Priority: 1},
+		},
+	}
+
+	stored := dto.ProfileWiFiConfigs{
+		WirelessProfileName: "wireless-profile-1",
+		ProfileName:         "example-profile",
+		Priority:            1,
+		TenantID:            "tenant-id-456",
+	}
+
+	wifiRepo.EXPECT().
+		CheckProfileExists(context.Background(), "wireless-profile-1", "tenant-id-456").
+		Return(true, nil)
+	repo.EXPECT().
+		Update(context.Background(), profile).
+		Return(true, nil)
+	profileWifi.EXPECT().
+		DeleteByProfileName(context.Background(), "example-profile", "tenant-id-456").
+		Return(nil)
+	profileWifi.EXPECT().
+		Insert(context.Background(), &stored).
+		Return(nil)
+	repo.EXPECT().
+		GetByName(context.Background(), "example-profile", "tenant-id-456").
+		Return(profile, nil)
+
+	result, err := useCase.Update(context.Background(), profileDTO, nil)
+
+	require.NoError(t, err)
+	require.Equal(t, []dto.ProfileWiFiConfigs{stored}, result.WiFiConfigs)
+}
+
 func TestUpdatePartialPatchMergesWithExisting(t *testing.T) {
 	t.Parallel()
 
@@ -544,6 +598,16 @@ func TestInsert(t *testing.T) {
 		},
 	}
 
+	// The stored and returned links carry the profile's tenant.
+	storedProfileDTO := *profileDTO
+	storedProfileDTO.WiFiConfigs = []dto.ProfileWiFiConfigs{
+		{
+			ProfileName:         "new-profile",
+			WirelessProfileName: "wireless-profile-1",
+			TenantID:            "tenant-id-789",
+		},
+	}
+
 	tests := []test{
 		{
 			name: "successful insertion",
@@ -552,7 +616,7 @@ func TestInsert(t *testing.T) {
 					Insert(context.Background(), profile).
 					Return("unique-profile-id", nil)
 				profilewificonfigfeat.EXPECT().
-					Insert(context.Background(), &profileDTO.WiFiConfigs[0]).
+					Insert(context.Background(), &storedProfileDTO.WiFiConfigs[0]).
 					Return(nil)
 				repo.EXPECT().
 					GetByName(context.Background(), profile.ProfileName, profile.TenantID).
@@ -561,7 +625,7 @@ func TestInsert(t *testing.T) {
 					CheckProfileExists(context.Background(), profileDTO.WiFiConfigs[0].WirelessProfileName, profileDTO.TenantID).
 					Return(true, nil)
 			},
-			res: profileDTO,
+			res: &storedProfileDTO,
 			err: nil,
 		},
 		{
