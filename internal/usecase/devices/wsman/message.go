@@ -256,16 +256,10 @@ func (g GoWSMANMessages) setupWsmanClientInternal(device entity.Device, isRedire
 		clientParams.PinnedCert = *device.CertHash
 	}
 
-	timer := time.AfterFunc(expireAfter, func() {
-		RemoveConnection(device.GUID)
-	})
-
 	if entry := GetConnectionEntry(device.GUID); entry != nil {
 		if !entry.IsCIRA && entry.WsmanMessages.Client.IsAuthenticated() {
 			entry.Timer.Stop() // Stop the previous timer
-			entry.Timer = time.AfterFunc(expireAfter, func() {
-				RemoveConnection(device.GUID)
-			})
+			entry.Timer = expiryTimer(device.GUID, entry)
 
 			return entry, nil
 		} else if entry.IsCIRA {
@@ -285,16 +279,11 @@ func (g GoWSMANMessages) setupWsmanClientInternal(device entity.Device, isRedire
 		g.log.Debug("WSMAN_SETUP: cached connection not authenticated yet, deferring the wait to the caller for guid " + device.GUID)
 
 		return entry, func(ctx context.Context) (*ConnectionEntry, error) {
-			return waitForAuthentication(ctx, device.GUID, entry, pending, clientParams, timer)
+			return waitForAuthentication(ctx, device.GUID, entry, pending, clientParams)
 		}
 	}
 
-	wsmanMsgs := wsman.NewMessages(clientParams)
-
-	newEntry := &ConnectionEntry{
-		WsmanMessages: wsmanMsgs,
-		Timer:         timer,
-	}
+	newEntry := newExpiringEntry(device.GUID, clientParams)
 	newEntry.WsmanMessages.Client.IsAuthenticated()
 	SetConnectionEntry(device.GUID, newEntry)
 
@@ -305,7 +294,7 @@ func (g GoWSMANMessages) setupWsmanClientInternal(device entity.Device, isRedire
 // handshake, falling back to a fresh client if it never does. It runs on the
 // caller's goroutine rather than inside the queued closure, so a device that is
 // slow to authenticate no longer delays every other device's setup (#1247).
-func waitForAuthentication(ctx context.Context, guid string, entry *ConnectionEntry, pending client.WSMan, clientParams client.Parameters, timer *time.Timer) (*ConnectionEntry, error) {
+func waitForAuthentication(ctx context.Context, guid string, entry *ConnectionEntry, pending client.WSMan, clientParams client.Parameters) (*ConnectionEntry, error) {
 	ticker := time.NewTicker(waitForAuthTickTime)
 
 	defer ticker.Stop()
@@ -316,32 +305,49 @@ func waitForAuthentication(ctx context.Context, guid string, entry *ConnectionEn
 		select {
 		case <-ticker.C:
 			if pending.IsAuthenticated() {
-				// The cached entry keeps its own expiry timer; ours is surplus.
-				timer.Stop()
-
 				return entry, nil
 			}
 		case <-timeout:
-			newEntry := &ConnectionEntry{
-				WsmanMessages: wsman.NewMessages(clientParams),
-				Timer:         timer,
-			}
+			newEntry := newExpiringEntry(guid, clientParams)
 
 			cached := replaceConnectionEntry(guid, entry, newEntry)
 			if cached != newEntry {
-				// Another waiter replaced the entry first; drop ours so its
-				// expiry timer cannot evict the entry that is now cached.
-				timer.Stop()
+				// Another waiter replaced the entry first; ours was never cached.
+				newEntry.Timer.Stop()
 			}
 
 			return cached, nil
 		case <-ctx.Done():
-			// Nothing takes ownership of the timer on this path; left armed it
-			// would evict whatever is cached for the device 90s from now.
-			timer.Stop()
-
 			return nil, ErrCancelled.Wrap("SetupWsmanClient", "ctx.Done", ctx.Err())
 		}
+	}
+}
+
+// newExpiringEntry builds a direct connection entry that expires on its own.
+func newExpiringEntry(guid string, clientParams client.Parameters) *ConnectionEntry {
+	entry := &ConnectionEntry{WsmanMessages: wsman.NewMessages(clientParams)}
+	entry.Timer = expiryTimer(guid, entry)
+
+	return entry
+}
+
+// expiryTimer removes entry from the cache after expireAfter, and only that
+// entry: a connection cached for the device since then (the device connected
+// over CIRA, or the entry was replaced) is left alone.
+func expiryTimer(guid string, entry *ConnectionEntry) *time.Timer {
+	return time.AfterFunc(expireAfter, func() {
+		removeConnectionEntry(guid, entry)
+	})
+}
+
+// removeConnectionEntry deletes the cached entry for guid only while it is
+// still the given entry.
+func removeConnectionEntry(guid string, entry *ConnectionEntry) {
+	connectionsMu.Lock()
+	defer connectionsMu.Unlock()
+
+	if connections[guid] == entry {
+		delete(connections, guid)
 	}
 }
 
