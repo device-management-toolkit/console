@@ -237,24 +237,23 @@ func TestNewServer_ReadsTheServedLeafSize(t *testing.T) {
 	assert.Equal(t, "2048-bit", server.keySizeLabel())
 }
 
-func TestServer_logHandshakeFailure_ConnectionResetIsOnlyLoggedAtDebug(t *testing.T) {
-	t.Parallel()
+// assertResetIsOnlyLoggedAtDebug checks that a handshake cut by a connection reset (reset is the platform's errno,
+// see connreset_*_test.go) is logged at debug only, like a bare connect/close.
+func assertResetIsOnlyLoggedAtDebug(t *testing.T, reset syscall.Errno) {
+	t.Helper()
 
-	// syscall.ECONNRESET is what Unix reports; Windows reports WSAECONNRESET instead.
-	for _, reset := range []syscall.Errno{syscall.ECONNRESET, wsaConnReset} {
-		rec := &recordingLogger{}
-		serverConn, clientConn := net.Pipe()
+	rec := &recordingLogger{}
+	serverConn, clientConn := net.Pipe()
 
-		server := &Server{leafKeySize: 3072, log: rec}
-		server.logHandshakeFailure(tls.Server(serverConn, &tls.Config{}), &net.OpError{Op: "read", Err: os.NewSyscallError("wsarecv", reset)})
+	server := &Server{leafKeySize: 3072, log: rec}
+	server.logHandshakeFailure(tls.Server(serverConn, &tls.Config{}), &net.OpError{Op: "read", Err: os.NewSyscallError("read", reset)})
 
-		_ = serverConn.Close()
-		_ = clientConn.Close()
+	_ = serverConn.Close()
+	_ = clientConn.Close()
 
-		logs := rec.all()
-		assert.Contains(t, logs, "debug: CIRA TLS handshake failed", "errno %d", int(reset))
-		assert.NotContains(t, logs, "warn: ", "errno %d", int(reset))
-	}
+	logs := rec.all()
+	assert.Contains(t, logs, "debug: CIRA TLS handshake failed", "errno %d", int(reset))
+	assert.NotContains(t, logs, "warn: ", "errno %d", int(reset))
 }
 
 func TestServer_handleConnection_ClosesWhenTheHandshakeFails(t *testing.T) {
@@ -282,7 +281,11 @@ func TestServer_handleConnection_ClosesWhenTheHandshakeFails(t *testing.T) {
 		t.Fatal("handleConnection did not return after a failed handshake")
 	}
 
-	assert.Contains(t, rec.all(), "CIRA TLS handshake failed")
+	logs := rec.all()
+	assert.Contains(t, logs, "CIRA TLS handshake failed")
+	// pkg/logger does not interpolate, so the address must already be in the message, not a literal %s.
+	assert.Contains(t, logs, "debug: New TLS connection from pipe")
+	assert.NotContains(t, logs, "New TLS connection from %s")
 }
 
 func TestLeafKeySize(t *testing.T) {

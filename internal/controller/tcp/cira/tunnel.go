@@ -14,7 +14,6 @@ import (
 	"net"
 	"reflect"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/apf"
@@ -168,10 +167,6 @@ func (s *Server) handshake(conn *tls.Conn) bool {
 	return true
 }
 
-// wsaConnReset is WSAECONNRESET, the error Windows returns for a reset connection. On Windows syscall.ECONNRESET is a
-// Go-only value that a real reset never matches. No other platform uses this number, so the check is harmless there.
-const wsaConnReset syscall.Errno = 10054
-
 // logHandshakeFailure warns with the TLS alert a device sent when it rejects the handshake. A bare TCP
 // connect/close (port scan, load balancer health check) sends no alert and is only logged at debug.
 func (s *Server) logHandshakeFailure(conn *tls.Conn, err error) {
@@ -183,7 +178,7 @@ func (s *Server) logHandshakeFailure(conn *tls.Conn, err error) {
 	message := fmt.Sprintf("CIRA TLS handshake failed: device=%s, server certificate=%s%s, error=%v",
 		conn.RemoteAddr(), s.keySizeLabel(), alertField, err)
 
-	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, wsaConnReset) {
+	if errors.Is(err, io.EOF) || isConnReset(err) {
 		s.log.Debug(message)
 
 		return
@@ -230,7 +225,7 @@ func (s *Server) handleConnection(conn net.Conn) {
 		return
 	}
 
-	s.log.Debug("New TLS connection from %s", conn.RemoteAddr())
+	s.log.Debug(fmt.Sprintf("New TLS connection from %s", conn.RemoteAddr()))
 
 	if !s.handshake(tlsConn) {
 		return
