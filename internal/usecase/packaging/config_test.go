@@ -412,3 +412,22 @@ func TestRenderConfigDiscoveryAuthDisabledDropsAuth(t *testing.T) {
 		})
 	}
 }
+
+// skip-amt-cert-check is the operator's choice, carried straight from the request.
+func TestRenderConfigSkipAMTCertCheck(t *testing.T) {
+	t.Parallel()
+
+	for _, want := range []bool{false, true} {
+		req := dto.PackageRequest{Command: "deactivate", Auth: dto.PackageAuth{Mode: "none"}, SkipAMTCertCheck: want}
+
+		out, err := renderConfig(req, configInputs{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, present := unmarshalConfig(t, out)["skip-amt-cert-check"].(bool)
+		if !present || got != want {
+			t.Errorf("skip-amt-cert-check = %v (present %v), want %v", got, present, want)
+		}
+	}
+}
