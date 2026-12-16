@@ -68,6 +68,7 @@ type (
 	}
 	Feature interface {
 		// Repository/Database Calls
+		ListDevices(context.Context, string, entity.DeviceListQuery) ([]dto.Device, int, error)
 		GetCount(context.Context, string) (int, error)
 		Get(ctx context.Context, top, skip int, tenantID string) ([]dto.Device, error)
 		GetByID(ctx context.Context, guid, tenantID string, includeSecrets bool) (*dto.Device, error)

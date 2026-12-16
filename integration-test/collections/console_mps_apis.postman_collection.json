@@ -8,6 +8,39 @@
 	},
 	"item": [
 		{
+			"name": "Device Filter And Sort",
+			"description": "SQLite and PostgreSQL 16+ only. MongoDB returns 501. New options combine legacy filters and count matches before pagination; requests without them are unchanged.",
+			"item": [
+				{
+					"name": "Filter OS and Sort AMT Version",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": "{{protocol}}://{{host}}/api/v1/devices?$filter=contains(os,'Ubuntu')&$orderby=amtVersion%20desc,hostname%20asc&$count=true&$top=25&$skip=0"
+					},
+					"response": []
+				},
+				{
+					"name": "Count vPro Without Returning Rows",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": "{{protocol}}://{{host}}/api/v1/devices?$filter=skuType%20eq%20'vPro'&$count=true&$top=0"
+					},
+					"response": []
+				},
+				{
+					"name": "Reject Unsupported Sort",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": "{{protocol}}://{{host}}/api/v1/devices?$orderby=invalid"
+					},
+					"response": []
+				}
+			]
+		},
+		{
 			"name": "Server",
 			"item": [
 				{

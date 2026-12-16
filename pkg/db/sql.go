@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"os"
 	"path/filepath"
@@ -38,6 +39,25 @@ type SQL struct {
 
 // OpenFunc is a type for functions that open a database connection.
 type OpenFunc func(driverName, dataSourceName string) (*sql.DB, error)
+
+var errLowerRequiresText = errors.New("dmt_lower requires text")
+
+//nolint:gochecknoinits // Register before any pool, including direct sql.Open callers, is created.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("dmt_lower", 1,
+		func(_ *sqlite.FunctionContext, arguments []driver.Value) (driver.Value, error) {
+			if arguments[0] == nil {
+				return nil, nil
+			}
+
+			value, ok := arguments[0].(string)
+			if !ok {
+				return nil, errLowerRequiresText
+			}
+
+			return strings.ToLower(value), nil
+		})
+}
 
 // New -.
 func New(url string, dbOpen OpenFunc, opts ...Option) (*SQL, error) {

@@ -94,7 +94,15 @@ func (f *FuegoAdapter) registerDeviceQueryRoutes() {
 		f.server, "/api/v1/devices", f.getDevices,
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("List Devices"),
-		fuego.OptionDescription("Retrieve all devices with optional pagination and filtering"),
+		fuego.OptionDescription("Retrieve devices with optional pagination. SQLite and PostgreSQL 16+ support $filter and $orderby without schema changes. "+
+			"When either option is supplied, all legacy filters combine, filtering precedes pagination, and totalCount counts matches. "+
+			"Requests without these options retain legacy behavior. MongoDB returns 501 for these options. "+
+			"Text comparisons are case-insensitive; GUID and tenant identity remain exact. Inventory with missing LMS is not false. "+
+			"$top=0 returns no rows on the new query path. AMT versions use numeric-segment ordering with GUID as tie-breaker."),
+		fuego.OptionQuery("$filter", "Supported predicates: skuType eq 'vPro'|'ISM'|'none', currentMode eq 'ACM'|'CCM'|'notActivated', lmsInstalled eq true|false, contains(os,'text'), startswith(amtVersion,'prefix'). Combine using and/or and parentheses. OS uses osDistro, falling back to osName."),
+		fuego.OptionQuery("$orderby", "Comma-separated fields with optional asc/desc: skuType, os, amtVersion, currentMode, lmsInstalled, hostname, friendlyName, guid, connectionStatus, mpsInstance, mpsusername, dnsSuffix."),
+		fuego.OptionAddResponse(http.StatusBadRequest, "Malformed or unsupported query option", fuego.Response{Type: ErrorResponse{}}),
+		fuego.OptionAddResponse(http.StatusNotImplemented, "Database provider does not support these options", fuego.Response{Type: ErrorResponse{}}),
 		fuego.OptionQueryInt("$top", "Number of records to return"),
 		fuego.OptionQueryInt("$skip", "Number of records to skip"),
 		fuego.OptionQueryBool("$count", "Include total count"),
