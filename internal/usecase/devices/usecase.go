@@ -50,12 +50,22 @@ type UseCase struct {
 	redirMutex       sync.RWMutex // Protects redirConnections map
 	log              logger.Interface
 	safeRequirements security.Cryptor
+	softDelete       bool // Delete flags the record instead of removing it
 }
 
 var ErrAMT = AMTError{Console: consoleerrors.CreateConsoleError("DevicesUseCase")}
 
+// Option adjusts a UseCase at construction.
+type Option func(*UseCase)
+
+// WithSoftDelete makes Delete flag the record instead of removing it, so that
+// adding the same GUID again restores it. Without it Delete removes the record.
+func WithSoftDelete(enabled bool) Option {
+	return func(uc *UseCase) { uc.softDelete = enabled }
+}
+
 // New -.
-func New(r Repository, d WSMAN, redirection Redirection, log logger.Interface, safeRequirements security.Cryptor) *UseCase {
+func New(r Repository, d WSMAN, redirection Redirection, log logger.Interface, safeRequirements security.Cryptor, opts ...Option) *UseCase {
 	uc := &UseCase{
 		repo:             r,
 		device:           d,
@@ -63,6 +73,10 @@ func New(r Repository, d WSMAN, redirection Redirection, log logger.Interface, s
 		redirConnections: make(map[string]*DeviceConnection),
 		log:              log,
 		safeRequirements: safeRequirements,
+	}
+
+	for _, opt := range opts {
+		opt(uc)
 	}
 	// start up the worker
 	go d.Worker()
