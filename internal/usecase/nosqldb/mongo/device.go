@@ -19,12 +19,10 @@ type DeviceRepo struct {
 	col *mongo.Collection
 }
 
-type deviceFilter struct {
-	GUID     string `bson:"guid"`
-	TenantID string `bson:"tenantid"`
-}
-
 type deviceUpdateFields struct {
+	LastUpdated      string  `bson:"lastupdated"`
+	ProductType      string  `bson:"producttype"`
+	ConnectionType   string  `bson:"connectiontype"`
 	GUID             string  `bson:"guid"`
 	Hostname         string  `bson:"hostname"`
 	Tags             string  `bson:"tags"`
@@ -50,6 +48,15 @@ type deviceUpdateDocument struct {
 	Set deviceUpdateFields `bson:"$set"`
 }
 
+// deviceRestoreFields is a record update that also clears the soft-delete
+// pair: the zero values of IsDeleted and DeletedDate are what gets written.
+type deviceRestoreFields struct {
+	Record deviceUpdateFields `bson:",inline"`
+
+	IsDeleted   bool   `bson:"isdeleted"`
+	DeletedDate string `bson:"deleteddate"`
+}
+
 const maxGUIDMatches = 2
 
 var _ devices.Repository = (*DeviceRepo)(nil)
@@ -63,7 +70,7 @@ func (r *DeviceRepo) GetCount(ctx context.Context, tenantID string) (int, error)
 		return 0, nil
 	}
 
-	n, err := r.col.CountDocuments(ctx, bson.M{fieldTenantID: tenantID})
+	n, err := r.col.CountDocuments(ctx, liveFilter(bson.M{fieldTenantID: tenantID}))
 	if err != nil {
 		return 0, errDeviceDatabase.Wrap("GetCount", "CountDocuments", err)
 	}
@@ -86,7 +93,7 @@ func (r *DeviceRepo) Get(ctx context.Context, top, skip int, orderBy entity.Devi
 		offset = int64(skip)
 	}
 
-	return r.findSorted(ctx, "Get", bson.M{fieldTenantID: tenantID}, orderBy, limit, offset)
+	return r.findSorted(ctx, "Get", liveFilter(bson.M{fieldTenantID: tenantID}), orderBy, limit, offset)
 }
 
 func (r *DeviceRepo) GetByID(ctx context.Context, guid, tenantID string) (*entity.Device, error) {
@@ -100,7 +107,7 @@ func (r *DeviceRepo) GetByID(ctx context.Context, guid, tenantID string) (*entit
 
 	d := entity.Device{}
 
-	err := r.col.FindOne(ctx, bson.M{fieldGUID: guid, fieldTenantID: tenantID}).Decode(&d)
+	err := r.col.FindOne(ctx, liveFilter(bson.M{fieldGUID: guid, fieldTenantID: tenantID})).Decode(&d)
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return nil, nil
@@ -117,7 +124,7 @@ func (r *DeviceRepo) GetByGUID(ctx context.Context, guid string) (*entity.Device
 		return nil, nil
 	}
 
-	cur, err := r.col.Find(ctx, bson.M{fieldGUID: guid}, options.Find().SetLimit(maxGUIDMatches))
+	cur, err := r.col.Find(ctx, liveFilter(bson.M{fieldGUID: guid}), options.Find().SetLimit(maxGUIDMatches))
 	if err != nil {
 		return nil, errDeviceDatabase.Wrap("GetByGUID", "Find", err)
 	}
@@ -145,7 +152,7 @@ func (r *DeviceRepo) GetDistinctTags(ctx context.Context, tenantID string) ([]st
 
 	// Tags are a comma-joined string (SQL-compat); split and dedupe in Go.
 	var rawStrings []string
-	if err := r.col.Distinct(ctx, fieldTags, bson.M{fieldTenantID: tenantID}).Decode(&rawStrings); err != nil {
+	if err := r.col.Distinct(ctx, fieldTags, liveFilter(bson.M{fieldTenantID: tenantID})).Decode(&rawStrings); err != nil {
 		return []string{}, errDeviceDatabase.Wrap("GetDistinctTags", "Distinct", err)
 	}
 
@@ -182,7 +189,7 @@ func (r *DeviceRepo) GetByTags(ctx context.Context, tags []string, method string
 		regexes = append(regexes, bson.M{fieldTags: bson.M{opRegex: "(^|,)" + regexp.QuoteMeta(t) + "(,|$)"}})
 	}
 
-	filter := bson.M{fieldTenantID: tenantID}
+	filter := liveFilter(bson.M{fieldTenantID: tenantID})
 
 	if len(regexes) > 0 {
 		if method == "AND" {
@@ -232,31 +239,12 @@ func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error)
 		return false, errDeviceDatabase.Wrap("Update", "validate", nil)
 	}
 
-	// Explicit field list mirrors sqldb/device.go:Update so a new field must be wired in intentionally.
+	// Only a live device is written, so an edit cannot revive one deleted
+	// since the caller read it.
 	res, err := r.col.UpdateOne(
 		ctx,
-		deviceFilter{GUID: d.GUID, TenantID: d.TenantID},
-		deviceUpdateDocument{Set: deviceUpdateFields{
-			GUID:             d.GUID,
-			Hostname:         d.Hostname,
-			Tags:             d.Tags,
-			MPSInstance:      d.MPSInstance,
-			ConnectionStatus: d.ConnectionStatus,
-			MPSUsername:      d.MPSUsername,
-			TenantID:         d.TenantID,
-			FriendlyName:     d.FriendlyName,
-			DNSSuffix:        d.DNSSuffix,
-			DeviceInfo:       d.DeviceInfo,
-			Username:         d.Username,
-			Password:         d.Password,
-			MPSPassword:      d.MPSPassword,
-			MEBXPassword:     d.MEBXPassword,
-			UseTLS:           d.UseTLS,
-			AllowSelfSigned:  d.AllowSelfSigned,
-			CertHash:         d.CertHash,
-			CurrentMode:      d.CurrentMode,
-			Discovered:       d.Discovered,
-		}},
+		liveFilter(bson.M{fieldGUID: d.GUID, fieldTenantID: d.TenantID}),
+		deviceUpdateDocument{Set: recordUpdateFields(d)},
 	)
 	if err != nil {
 		return false, errDeviceDatabase.Wrap("Update", "UpdateOne", err)
@@ -265,6 +253,107 @@ func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error)
 	return res.MatchedCount > 0, nil
 }
 
+// recordUpdateFields lists every client-editable field of d. The explicit list
+// mirrors sqldb/device.go:recordUpdate so a new field must be wired in
+// intentionally. id, createddate, and the soft-delete pair are left out.
+func recordUpdateFields(d *entity.Device) deviceUpdateFields {
+	return deviceUpdateFields{
+		GUID:             d.GUID,
+		Hostname:         d.Hostname,
+		Tags:             d.Tags,
+		MPSInstance:      d.MPSInstance,
+		ConnectionStatus: d.ConnectionStatus,
+		MPSUsername:      d.MPSUsername,
+		TenantID:         d.TenantID,
+		FriendlyName:     d.FriendlyName,
+		DNSSuffix:        d.DNSSuffix,
+		DeviceInfo:       d.DeviceInfo,
+		Username:         d.Username,
+		Password:         d.Password,
+		MPSPassword:      d.MPSPassword,
+		MEBXPassword:     d.MEBXPassword,
+		UseTLS:           d.UseTLS,
+		AllowSelfSigned:  d.AllowSelfSigned,
+		CertHash:         d.CertHash,
+		CurrentMode:      d.CurrentMode,
+		Discovered:       d.Discovered,
+		// Refreshed on record edits; id and createddate stay immutable.
+		LastUpdated:    d.LastUpdated,
+		ProductType:    d.ProductType,
+		ConnectionType: d.ConnectionType,
+	}
+}
+
+// Restore revives the soft-deleted device with d's GUID and tenant, writing
+// d over it. It is one update, so a concurrent delete or restore cannot be
+// undone and a failure leaves nothing half done. The record keeps its id and
+// createddate; d's values are used only when it has none. Returns false when
+// no deleted device matches.
+func (r *DeviceRepo) Restore(ctx context.Context, d *entity.Device) (bool, error) {
+	if !identifierRegex.MatchString(d.GUID) {
+		return false, nil
+	}
+
+	if d.TenantID != "" && !identifierRegex.MatchString(d.TenantID) {
+		return false, nil
+	}
+
+	set, err := literalFields(deviceRestoreFields{Record: recordUpdateFields(d)})
+	if err != nil {
+		return false, errDeviceDatabase.Wrap("Restore", "literalFields", err)
+	}
+
+	set[fieldID] = keepUnlessEmpty(fieldID, d.ID)
+	set[fieldCreatedDate] = keepUnlessEmpty(fieldCreatedDate, d.CreatedDate)
+
+	// A pipeline update, so id and createddate can depend on the stored values.
+	res, err := r.col.UpdateOne(
+		ctx,
+		bson.M{fieldGUID: d.GUID, fieldTenantID: d.TenantID, fieldIsDeleted: true},
+		bson.A{bson.M{opSet: set}},
+	)
+	if err != nil {
+		return false, errDeviceDatabase.Wrap("Restore", "UpdateOne", err)
+	}
+
+	return res.MatchedCount > 0, nil
+}
+
+// literalFields turns fields into a $set stage for a pipeline update. Every
+// value is wrapped in $literal: a pipeline would otherwise read a string that
+// starts with "$" as a field path.
+func literalFields(fields any) (bson.M, error) {
+	raw, err := bson.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+
+	var doc bson.M
+	if err := bson.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+
+	for key, value := range doc {
+		doc[key] = bson.M{opLiteral: value}
+	}
+
+	return doc, nil
+}
+
+// keepUnlessEmpty is a pipeline expression that keeps the stored value of
+// field and falls back to value only when the document has none.
+func keepUnlessEmpty(field, value string) bson.M {
+	stored := "$" + field
+
+	return bson.M{opCond: bson.A{
+		bson.M{opEq: bson.A{bson.M{opIfNull: bson.A{stored, ""}}, ""}},
+		bson.M{opLiteral: value},
+		stored,
+	}}
+}
+
+// UpdateConnectionStatus must not touch lastupdated (that tracks record edits,
+// not connection churn).
 func (r *DeviceRepo) UpdateConnectionStatus(ctx context.Context, guid string, status bool) error {
 	if !identifierRegex.MatchString(guid) {
 		return errDeviceDatabase.Wrap("UpdateConnectionStatus", "validate", nil)
@@ -287,6 +376,8 @@ func (r *DeviceRepo) UpdateConnectionStatus(ctx context.Context, guid string, st
 	return nil
 }
 
+// UpdateLastSeen fires on every CIRA heartbeat, so it touches only lastseen —
+// never lastupdated (would amplify writes at scale).
 func (r *DeviceRepo) UpdateLastSeen(ctx context.Context, guid string) error {
 	if !identifierRegex.MatchString(guid) {
 		return errDeviceDatabase.Wrap("UpdateLastSeen", "validate", nil)
@@ -340,7 +431,7 @@ func (r *DeviceRepo) GetByColumn(ctx context.Context, columnName, queryValue, te
 		return []entity.Device{}, nil
 	}
 
-	cur, err := r.col.Find(ctx, bson.M{field: queryValue, fieldTenantID: tenantID})
+	cur, err := r.col.Find(ctx, liveFilter(bson.M{field: queryValue, fieldTenantID: tenantID}))
 	if err != nil {
 		return nil, errDeviceDatabase.Wrap("GetByColumn", "Find", err)
 	}
@@ -358,10 +449,10 @@ func (r *DeviceRepo) GetByColumn(ctx context.Context, columnName, queryValue, te
 // devices: everything the user has not left in Discovered, including legacy
 // rows with no discovery information.
 func activatedFilter(tenantID string) bson.M {
-	return bson.M{
+	return liveFilter(bson.M{
 		fieldTenantID: tenantID,
 		opNor:         bson.A{discoveredStateFilter()},
-	}
+	})
 }
 
 // discoveredStateFilter identifies a device found by discovery and not yet
@@ -375,7 +466,7 @@ func discoveredFilter(tenantID string) bson.M {
 	filter := discoveredStateFilter()
 	filter[fieldTenantID] = tenantID
 
-	return filter
+	return liveFilter(filter)
 }
 
 // GetActivated returns managed devices: anything not left in Discovered.
@@ -503,4 +594,73 @@ func hostnameSortPipeline(filter bson.M, descending bool, limit, offset int64) m
 	}
 
 	return append(pipeline, bson.D{{Key: "$project", Value: bson.D{{Key: hostnameSortKey, Value: 0}}}})
+}
+
+// liveFilter hides soft-deleted documents. Documents that predate the field
+// have no isdeleted key, so the predicate is "not true" rather than "false".
+func liveFilter(filter bson.M) bson.M {
+	filter[fieldIsDeleted] = bson.M{opNe: true}
+
+	return filter
+}
+
+// SoftDelete flags a live device as deleted, stamps deleteddate and clears its
+// passwords. The document stays in place so Restore can revive it; every read
+// hides it. Returns false when no live device matches.
+func (r *DeviceRepo) SoftDelete(ctx context.Context, guid, tenantID string) (bool, error) {
+	if !identifierRegex.MatchString(guid) {
+		return false, nil
+	}
+
+	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
+		return false, nil
+	}
+
+	res, err := r.col.UpdateOne(
+		ctx,
+		liveFilter(bson.M{fieldGUID: guid, fieldTenantID: tenantID}),
+		bson.M{opSet: bson.M{
+			fieldIsDeleted:   true,
+			fieldDeletedDate: entity.Timestamp(time.Now()),
+			// A deleted record needs no credentials; Restore writes new ones.
+			"password":     "",
+			"mpspassword":  nil,
+			"mebxpassword": nil,
+		}},
+	)
+	if err != nil {
+		return false, errDeviceDatabase.Wrap("SoftDelete", "UpdateOne", err)
+	}
+
+	return res.MatchedCount > 0, nil
+}
+
+// ChangeGUID moves a live device document from oldGUID to newGUID in one
+// update, with deviceInfo and lastUpdated and no other field. It returns
+// false when no live document matches oldGUID and readDeviceInfo, so one
+// edited or deleted since the caller read it, and errDeviceNotUnique when
+// another document already uses newGUID.
+func (r *DeviceRepo) ChangeGUID(ctx context.Context, oldGUID, newGUID, tenantID, readDeviceInfo, deviceInfo, lastUpdated string) (bool, error) {
+	if !identifierRegex.MatchString(oldGUID) || !identifierRegex.MatchString(newGUID) {
+		return false, nil
+	}
+
+	if tenantID != "" && !identifierRegex.MatchString(tenantID) {
+		return false, nil
+	}
+
+	res, err := r.col.UpdateOne(
+		ctx,
+		liveFilter(bson.M{fieldGUID: oldGUID, fieldTenantID: tenantID, fieldDeviceInfo: readDeviceInfo}),
+		bson.M{opSet: bson.M{fieldGUID: newGUID, fieldDeviceInfo: deviceInfo, "lastupdated": lastUpdated}},
+	)
+	if err != nil {
+		if isDuplicateKey(err) {
+			return false, errDeviceNotUnique.Wrap(err.Error())
+		}
+
+		return false, errDeviceDatabase.Wrap("ChangeGUID", "UpdateOne", err)
+	}
+
+	return res.MatchedCount > 0, nil
 }

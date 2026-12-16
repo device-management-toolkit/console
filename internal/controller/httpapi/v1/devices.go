@@ -3,8 +3,10 @@ package v1
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +52,7 @@ func NewDeviceRoutes(handler *gin.RouterGroup, t devices.Feature, l logger.Inter
 		h.GET(":guid", r.getByID)
 		h.GET("tags", r.getTags)
 		h.POST("", r.insert)
+		h.POST("resolve/:guid", r.resolveGUID)
 		h.PATCH("", r.update)
 		h.DELETE(":guid", r.delete)
 	}
@@ -273,6 +276,9 @@ func (dr *deviceRoutes) insert(c *gin.Context) {
 	}
 
 	device.TenantID = middleware.TenantID(c)
+	// Opt-in: save under a placeholder guid when the AMT UUID lookup fails.
+	// Anything strconv does not read as true, a missing value included, is false.
+	device.AllowUnresolved, _ = strconv.ParseBool(c.Query("allowUnresolved"))
 
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -297,6 +303,22 @@ func (dr *deviceRoutes) insert(c *gin.Context) {
 	newDevice, err := dr.t.Insert(c.Request.Context(), &device)
 	if err != nil {
 		dr.l.Error(err, "http - devices - v1 - insert")
+
+		// Name the existing record so the UI can offer to move a Discovered
+		// device to Managed. error and message keep their usual shape.
+		var exists devices.ExistsError
+		if errors.As(err, &exists) {
+			msg := exists.FriendlyMessage()
+			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+				"error":      msg,
+				"message":    msg,
+				"guid":       exists.GUID,
+				"discovered": exists.Discovered,
+			})
+
+			return
+		}
+
 		ErrorResponse(c, err)
 
 		return
@@ -536,4 +558,21 @@ func (dr *deviceRoutes) deleteDeviceCertificate(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, item)
+}
+
+// resolveGUID retries the AMT UUID lookup for a device that was added under a
+// placeholder guid and returns the device as it stands afterwards.
+func (dr *deviceRoutes) resolveGUID(c *gin.Context) {
+	guid := c.Param("guid")
+	tenantID := middleware.TenantID(c)
+
+	device, err := dr.t.ResolveGUID(c.Request.Context(), guid, tenantID)
+	if err != nil {
+		dr.l.Error(err, "http - devices - v1 - resolveGUID")
+		ErrorResponse(c, err)
+
+		return
+	}
+
+	c.JSON(http.StatusOK, device)
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/mocks"
+	"github.com/device-management-toolkit/console/internal/repoerrors"
 	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
 	"github.com/device-management-toolkit/console/pkg/logger"
@@ -104,6 +105,16 @@ func deviceRequestBody(d dto.Device) []byte {
 	body, _ := json.Marshal(withPasswords(d))
 
 	return body
+}
+
+// insertUnresolvedOnly stands in for Insert and fails unless the handler set
+// AllowUnresolved from the query string.
+func insertUnresolvedOnly(_ context.Context, d *dto.Device) (*dto.Device, error) {
+	if !d.AllowUnresolved {
+		return nil, devices.ErrDatabase
+	}
+
+	return &dto.Device{GUID: "placeholder"}, nil
 }
 
 func TestDevicesRoutes(t *testing.T) {
@@ -334,6 +345,38 @@ func TestDevicesRoutes(t *testing.T) {
 			},
 			response:     devices.ErrDatabase,
 			expectedCode: http.StatusBadRequest,
+		},
+		{
+			name:   "insert device - allowUnresolved is passed to the use case",
+			method: http.MethodPost,
+			url:    "/api/v1/devices?allowUnresolved=true",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().Insert(context.Background(), gomock.Any()).DoAndReturn(insertUnresolvedOnly)
+			},
+			response:     &dto.Device{GUID: "placeholder"},
+			requestBody:  requestDevice,
+			tenantID:     "tenantId",
+			expectedCode: http.StatusCreated,
+		},
+		{
+			name:   "resolve device guid",
+			method: http.MethodPost,
+			url:    "/api/v1/devices/resolve/placeholder",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().ResolveGUID(context.Background(), "placeholder", "").Return(&dto.Device{GUID: "amt-uuid"}, nil)
+			},
+			response:     &dto.Device{GUID: "amt-uuid"},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "resolve device guid - already registered",
+			method: http.MethodPost,
+			url:    "/api/v1/devices/resolve/placeholder",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().ResolveGUID(context.Background(), "placeholder", "").Return(nil, repoerrors.NotUniqueError{})
+			},
+			response:     repoerrors.NotUniqueError{},
+			expectedCode: http.StatusConflict,
 		},
 		{
 			name:   "update device",
@@ -630,6 +673,26 @@ func TestDevicesInsertHonorsExplicitUseTLSFalse(t *testing.T) {
 
 	jsonBytes, _ := json.Marshal(expected)
 	require.Equal(t, string(jsonBytes), w.Body.String())
+}
+
+func TestDevicesInsertNamesTheExistingRecordOnConflict(t *testing.T) {
+	t.Parallel()
+
+	devicesFeature, engine := devicesTest(t)
+
+	devicesFeature.EXPECT().
+		Insert(context.Background(), gomock.Any()).
+		Return(nil, devices.ExistsError{GUID: "123e4567-e89b-12d3-a456-426614174001", Discovered: true, Err: devices.ErrDatabase})
+
+	body := []byte(`{"hostname":"host","guid":"123e4567-e89b-12d3-a456-426614174001","username":"admin1","password":"password1"}`)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/devices", bytes.NewBuffer(body))
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.JSONEq(t, `{"error":"This device is already in Discovered.","message":"This device is already in Discovered.","guid":"123e4567-e89b-12d3-a456-426614174001","discovered":true}`, w.Body.String())
 }
 
 func TestDevicesInsertRejectsInvalidJSON(t *testing.T) {

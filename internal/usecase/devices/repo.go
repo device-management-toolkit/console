@@ -2,8 +2,15 @@ package devices
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -256,8 +263,15 @@ func (uc *UseCase) UpdateLastSeen(ctx context.Context, guid string) error {
 	return nil
 }
 
+// Delete removes the device. With soft delete enabled the record is flagged
+// instead, and adding the same GUID again restores it.
 func (uc *UseCase) Delete(ctx context.Context, guid, tenantID string) error {
-	isSuccessful, err := uc.repo.Delete(ctx, strings.ToLower(guid), tenantID)
+	remove := uc.repo.Delete
+	if uc.softDelete {
+		remove = uc.repo.SoftDelete
+	}
+
+	isSuccessful, err := remove(ctx, strings.ToLower(guid), tenantID)
 	if err != nil {
 		return ErrDatabase.Wrap("Delete", "uc.repo.Delete", err)
 	}
@@ -266,6 +280,9 @@ func (uc *UseCase) Delete(ctx context.Context, guid, tenantID string) error {
 		return ErrNotFound
 	}
 
+	// Drop the cached connection of the deleted device.
+	uc.device.DestroyWsmanClient(dto.Device{GUID: strings.ToLower(guid)})
+
 	return nil
 }
 
@@ -273,19 +290,37 @@ func (uc *UseCase) Delete(ctx context.Context, guid, tenantID string) error {
 // listed JSON keys onto the existing record.
 func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]bool) (*dto.Device, error) {
 	if fields != nil {
+		// A PATCH naming only server-managed or unknown keys edits nothing, so
+		// it must not write the record or advance lastUpdated.
+		if !hasEditableField(fields) {
+			return uc.GetByID(ctx, d.GUID, d.TenantID, false)
+		}
+
 		existing, err := uc.GetByID(ctx, d.GUID, d.TenantID, true)
 		if err != nil {
 			return nil, err
 		}
 
+		storedConnectionType := existing.ConnectionType
+		storedMPSUsername := existing.MPSUsername
+
 		mergeDeviceFields(existing, d, fields)
 		d = existing
+
+		d.ConnectionType = patchedConnectionType(d, fields, storedConnectionType, storedMPSUsername)
 	}
 
 	d1, err := uc.dtoToEntity(d)
 	if err != nil {
 		return nil, err
 	}
+
+	if err := resolveConnectionType(d1); err != nil {
+		return nil, err
+	}
+
+	// Refreshed on every record edit; dtoToEntity doesn't copy it from the DTO.
+	d1.LastUpdated = entity.Timestamp(time.Now())
 
 	updated, err := uc.repo.Update(ctx, d1)
 	if err != nil {
@@ -313,18 +348,43 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]
 }
 
 func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, error) {
+	// Server-managed: only Console marks a guid as a placeholder.
+	if d.DeviceInfo != nil {
+		d.DeviceInfo.GUIDUnresolved = nil
+	}
+
 	d1, err := uc.dtoToEntity(d)
 	if err != nil {
 		return nil, err
 	}
 
 	if d1.GUID == "" {
-		d1.GUID = uuid.New().String()
+		if err := uc.assignGUID(ctx, d, d1); err != nil {
+			return nil, err
+		}
 	}
+
+	if err := resolveConnectionType(d1); err != nil {
+		return nil, err
+	}
+
+	// Server-managed: client values ignored. Nanosecond UTC keeps createddate
+	// sortable and collision-free within a second.
+	d1.ID = uuid.New().String()
+	d1.CreatedDate = entity.Timestamp(time.Now())
+	// Starts at createddate; only the main Update path refreshes it, never heartbeats.
+	d1.LastUpdated = d1.CreatedDate
 
 	_, err = uc.repo.Insert(ctx, d1)
 	if err != nil {
-		return nil, ErrDatabase.Wrap("Insert", "uc.repo.Insert", err)
+		restored, restoreErr := uc.restoreDeleted(ctx, d1, err)
+		if restoreErr != nil {
+			return nil, restoreErr
+		}
+
+		if !restored {
+			return nil, uc.describeConflict(ctx, d1, err)
+		}
 	}
 
 	newDevice, err := uc.repo.GetByID(ctx, d1.GUID, d1.TenantID)
@@ -342,4 +402,480 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, erro
 	}
 
 	return d2, nil
+}
+
+// patchedConnectionType picks the connectionType after a PATCH. An explicit
+// value wins. Otherwise the stored one is kept, unless the PATCH changed the
+// MPS username: then it is empty, so it is derived again.
+func patchedConnectionType(d *dto.Device, fields map[string]bool, stored, storedMPSUsername string) string {
+	if fields["connectiontype"] && strings.TrimSpace(d.ConnectionType) != "" {
+		return d.ConnectionType
+	}
+
+	if d.MPSUsername != storedMPSUsername {
+		return ""
+	}
+
+	return stored
+}
+
+// resolveConnectionType canonicalizes a client-supplied connectionType, or
+// derives it when absent: a device provisioned with an MPS username reaches
+// Console over CIRA, anything else is managed directly. A discovered device
+// without an MPS username keeps none: Console does not yet know how it will
+// be reached, so Direct would be a guess. Values other than CIRA or Direct
+// (case-insensitive) are rejected.
+func resolveConnectionType(d *entity.Device) error {
+	switch strings.ToLower(strings.TrimSpace(d.ConnectionType)) {
+	case "":
+		switch {
+		case d.MPSUsername != "":
+			d.ConnectionType = entity.ConnectionTypeCIRA
+		case d.Discovered != nil && *d.Discovered:
+			d.ConnectionType = ""
+		default:
+			d.ConnectionType = entity.ConnectionTypeDirect
+		}
+	case "cira":
+		d.ConnectionType = entity.ConnectionTypeCIRA
+	case "direct":
+		d.ConnectionType = entity.ConnectionTypeDirect
+	default:
+		return ValidationError{}.Wrap("resolveConnectionType", "connectionType", "connectionType must be CIRA or Direct")
+	}
+
+	return nil
+}
+
+// ExistsError reports that an add collided with a live record for the same
+// GUID. It names that record and says whether it is still in Discovered, so a
+// client can offer to move it to Managed instead of failing. It unwraps to
+// the original conflict, which keeps the 409 mapping.
+type ExistsError struct {
+	GUID       string
+	Discovered bool
+	Err        error
+}
+
+func (e ExistsError) Error() string { return e.Err.Error() }
+
+func (e ExistsError) Unwrap() error { return e.Err }
+
+// FriendlyMessage is the short text shown to the user.
+func (e ExistsError) FriendlyMessage() string {
+	if e.Discovered {
+		return "This device is already in Discovered."
+	}
+
+	return "This device is already added."
+}
+
+// describeConflict turns a uniqueness conflict on Insert into an ExistsError
+// when the existing record can be read. Any other error is wrapped as before.
+func (uc *UseCase) describeConflict(ctx context.Context, d *entity.Device, insertErr error) error {
+	wrapped := ErrDatabase.Wrap("Insert", "uc.repo.Insert", insertErr)
+
+	var notUnique repoerrors.NotUniqueError
+	if !errors.As(insertErr, &notUnique) {
+		return wrapped
+	}
+
+	existing, err := uc.repo.GetByID(ctx, d.GUID, d.TenantID)
+	if err != nil || existing == nil {
+		return wrapped
+	}
+
+	// The discovered flag is read back as part of the stored device info.
+	discovered := false
+	if view, dtoErr := uc.entityToDTO(existing); dtoErr == nil && view.DeviceInfo != nil && view.DeviceInfo.Discovered != nil {
+		discovered = *view.DeviceInfo.Discovered
+	}
+
+	return ExistsError{GUID: existing.GUID, Discovered: discovered, Err: wrapped}
+}
+
+// restoreDeleted handles an Insert that collided with a soft-deleted record
+// for the same GUID and tenant: the record is revived in place with the new
+// details, keeping its original id and createdDate when it has them. It
+// returns false when the error is not a uniqueness conflict or the existing
+// record is live, so the caller reports the original conflict.
+func (uc *UseCase) restoreDeleted(ctx context.Context, d *entity.Device, insertErr error) (bool, error) {
+	var notUnique repoerrors.NotUniqueError
+	if !errors.As(insertErr, &notUnique) {
+		return false, nil
+	}
+
+	restored, err := uc.repo.Restore(ctx, d)
+	if err != nil {
+		return false, ErrDatabase.Wrap("Insert", "uc.repo.Restore", err)
+	}
+
+	if restored {
+		// Drop a connection cached for the old hostname or credentials.
+		uc.device.DestroyWsmanClient(dto.Device{GUID: d.GUID})
+	}
+
+	return restored, nil
+}
+
+// assignGUID gives a device that was added without a guid its key. Normally
+// that is the AMT UUID read from the device. When the lookup fails and the
+// caller asked for it (d.AllowUnresolved), the device is saved under a
+// generated placeholder guid and marked guidUnresolved, so the lookup can be
+// retried later; otherwise the lookup error is returned and nothing is saved.
+// A CIRA device never gets a placeholder.
+func (uc *UseCase) assignGUID(ctx context.Context, d *dto.Device, stored *entity.Device) error {
+	if d.Hostname == "" || d.Username == "" || d.Password == "" {
+		return ValidationError{}.Wrap("Insert", "resolveGUID",
+			"guid was omitted, so hostname, username, and password are required to read the AMT UUID from the device")
+	}
+
+	resolved, err := uc.resolveGUID(ctx, d.Hostname, stored)
+	if err == nil {
+		stored.GUID = resolved
+
+		return nil
+	}
+
+	if !d.AllowUnresolved {
+		return err
+	}
+
+	// A CIRA device signs in with its AMT UUID and cannot be probed by
+	// hostname, so a placeholder could never connect or be resolved.
+	if d.MPSUsername != "" || strings.EqualFold(strings.TrimSpace(d.ConnectionType), entity.ConnectionTypeCIRA) {
+		uc.log.Warn("CIRA device not added under a placeholder guid; AMT UUID lookup failed: " + err.Error())
+
+		return ValidationError{}.Wrap("Insert", "resolveGUID",
+			"The AMT UUID could not be read, and a CIRA device cannot be added without it. Add the device with its guid.")
+	}
+
+	uc.log.Warn("device added under a placeholder guid; AMT UUID lookup failed: " + err.Error())
+
+	info := dto.DeviceInfo{}
+	if d.DeviceInfo != nil {
+		info = *d.DeviceInfo
+	}
+
+	unresolved := true
+	info.GUIDUnresolved = &unresolved
+
+	deviceInfo, err := marshalDeviceInfo(&info)
+	if err != nil {
+		return err
+	}
+
+	stored.GUID = uuid.New().String()
+	stored.DeviceInfo = deviceInfo
+
+	return nil
+}
+
+// resolveGUID reads the AMT UUID from a device that was added without a guid,
+// so the record is keyed by the hardware identity that rpc-go and CIRA present
+// later rather than by a generated value nothing can ever match. The probe
+// client is cached under a throwaway key for the lookup only and evicted
+// afterwards; the real client is created on demand once the record exists.
+func (uc *UseCase) resolveGUID(ctx context.Context, hostname string, stored *entity.Device) (string, error) {
+	probe := *stored
+	probe.GUID = "resolve-" + uuid.New().String()
+	// The lookup always goes to the hostname. With an MPS username the client
+	// would look for a CIRA connection under the throwaway guid and find none.
+	probe.MPSUsername = ""
+
+	amtUUID, err := uc.readAMTUUID(ctx, probe)
+	if err != nil {
+		return "", uc.probeFailed(hostname, err)
+	}
+
+	amtUUID = strings.ToLower(strings.TrimSpace(amtUUID))
+	if amtUUID == "" {
+		return "", ValidationError{}.Wrap("Insert", "resolveGUID", hostname+" returned an empty AMT UUID")
+	}
+
+	return amtUUID, nil
+}
+
+// readAMTUUID reads the AMT UUID and gives up after guidLookupTimeout. GetUUID
+// takes no context, and the WSMAN client waits at least 30 seconds.
+func (uc *UseCase) readAMTUUID(ctx context.Context, probe entity.Device) (string, error) {
+	type result struct {
+		uuid string
+		err  error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		var r result
+
+		client, err := uc.device.SetupWsmanClient(ctx, probe, false, true)
+		if err != nil {
+			r.err = err
+		} else {
+			r.uuid, r.err = client.GetUUID()
+		}
+
+		// Evict the probe client before reporting.
+		uc.device.DestroyWsmanClient(dto.Device{GUID: probe.GUID})
+
+		done <- r
+	}()
+
+	timer := time.NewTimer(uc.guidLookupTimeout)
+	defer timer.Stop()
+
+	select {
+	case r := <-done:
+		return r.uuid, r.err
+	case <-timer.C:
+		return "", context.DeadlineExceeded
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// probeFailed logs the raw lookup error for support and returns the short
+// message shown to the caller.
+func (uc *UseCase) probeFailed(hostname string, err error) error {
+	uc.log.Warn("AMT UUID lookup on " + hostname + " failed: " + err.Error())
+
+	return ValidationError{}.Wrap("Insert", "resolveGUID", describeProbeFailure(hostname, err))
+}
+
+// resolveWriteAttempts: how often ResolveGUID retries a write that lost to an edit.
+const resolveWriteAttempts = 3
+
+// Winsock error numbers. On Windows the syscall.E* constants never match.
+const (
+	wsaeNetUnreach  = syscall.Errno(10051)
+	wsaeConnAborted = syscall.Errno(10053)
+	wsaeConnReset   = syscall.Errno(10054)
+	wsaeTimedOut    = syscall.Errno(10060)
+	wsaeConnRefused = syscall.Errno(10061)
+	wsaeHostUnreach = syscall.Errno(10065)
+)
+
+// describeProbeFailure names the likely cause of a failed AMT UUID lookup in
+// one short sentence. It reads the error's type, not its text, and leaves the
+// raw error for the log.
+func describeProbeFailure(host string, err error) string {
+	switch {
+	case isAnyOf(err, syscall.ECONNRESET, syscall.ECONNABORTED, wsaeConnReset, wsaeConnAborted):
+		// Dropped after connecting; the cause is unknown.
+		return host + " closed the connection."
+	case isAnyOf(err, syscall.ECONNREFUSED, wsaeConnRefused):
+		return host + " refused the connection. Check Use TLS, AMT activation, and whether the device uses CIRA."
+	case isTLSFailure(err):
+		return "The secure connection to " + host + " failed. Check Use TLS and Allow Self-Signed Certificates."
+	case isUnreachable(err):
+		return host + " could not be reached. Check the hostname and the network."
+	case isUnauthorized(err):
+		return host + " rejected the AMT username or password."
+	}
+
+	return "Console could not read the AMT UUID from " + host + "."
+}
+
+func isAnyOf(err error, targets ...error) bool {
+	for _, target := range targets {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isTLSFailure: a failed handshake or certificate check, or a Use TLS mismatch.
+func isTLSFailure(err error) bool {
+	var (
+		verification *tls.CertificateVerificationError
+		recordHeader tls.RecordHeaderError
+		alert        tls.AlertError
+		unknownCA    x509.UnknownAuthorityError
+		hostname     x509.HostnameError
+		invalid      x509.CertificateInvalidError
+	)
+
+	return errors.Is(err, http.ErrSchemeMismatch) ||
+		errors.As(err, &verification) || errors.As(err, &recordHeader) || errors.As(err, &alert) ||
+		errors.As(err, &unknownCA) || errors.As(err, &hostname) || errors.As(err, &invalid)
+}
+
+// isUnreachable: a timeout, an unknown host, or no route.
+func isUnreachable(err error) bool {
+	var (
+		netErr net.Error
+		dnsErr *net.DNSError
+	)
+
+	return errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) ||
+		errors.As(err, &dnsErr) ||
+		isAnyOf(err, syscall.ETIMEDOUT, syscall.EHOSTUNREACH, syscall.ENETUNREACH, wsaeTimedOut, wsaeHostUnreach, wsaeNetUnreach)
+}
+
+// isUnauthorized: AMT answered 401. go-wsman-messages has no typed error for
+// it, so the status line of its message is checked.
+func isUnauthorized(err error) bool {
+	status, _, _ := strings.Cut(err.Error(), "\n")
+
+	return strings.Contains(status, "post received: 401") || strings.Contains(status, "failed digest auth")
+}
+
+// ResolveGUID retries the AMT UUID lookup for a device that was added under a
+// placeholder guid (deviceInfo.guidUnresolved) and returns the device as it
+// stands afterwards:
+//   - not a placeholder: unchanged;
+//   - the AMT UUID still cannot be read: a validation error with the reason,
+//     nothing changes;
+//   - AMT UUID read and unused: the record moves to that guid, same id;
+//   - AMT UUID belongs to a soft-deleted record: that record is restored with
+//     this record's details and the placeholder is removed;
+//   - AMT UUID belongs to a live record: a conflict error, nothing changes.
+func (uc *UseCase) ResolveGUID(ctx context.Context, guid, tenantID string) (*dto.Device, error) {
+	stored, err := uc.repo.GetByID(ctx, strings.ToLower(guid), tenantID)
+	if err != nil {
+		return nil, ErrDatabase.Wrap("ResolveGUID", "uc.repo.GetByID", err)
+	}
+
+	if stored == nil || stored.GUID == "" {
+		return nil, ErrNotFound
+	}
+
+	info, err := unmarshalDeviceInfo(stored.DeviceInfo, stored.GUID)
+	if err != nil {
+		return nil, err
+	}
+
+	if info == nil || info.GUIDUnresolved == nil || !*info.GUIDUnresolved {
+		return uc.entityToDTO(stored)
+	}
+
+	// A failed lookup is reported with the same short reason as on add. The
+	// record is not touched and stays a placeholder.
+	amtUUID, err := uc.resolveGUID(ctx, stored.Hostname, stored)
+	if err != nil {
+		return nil, err
+	}
+
+	placeholderGUID := stored.GUID
+
+	// The lookup is slow, so the record is read again. The write is retried
+	// when an edit lands between that read and the write.
+	for range resolveWriteAttempts {
+		resolved, done, err := uc.writeResolvedGUID(ctx, placeholderGUID, tenantID, amtUUID)
+		if err != nil || done {
+			return resolved, err
+		}
+	}
+
+	conflict := repoerrors.NotUniqueError{Console: ErrDeviceUseCase}
+	conflict.Console.Message = "the device was edited while it was being resolved; try again"
+
+	return nil, conflict
+}
+
+// writeResolvedGUID reads the placeholder and moves it to amtUUID. done is
+// false when an edit landed between the read and the write.
+func (uc *UseCase) writeResolvedGUID(ctx context.Context, placeholderGUID, tenantID, amtUUID string) (resolved *dto.Device, done bool, err error) {
+	current, info, err := uc.readPlaceholder(ctx, placeholderGUID, tenantID)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if info == nil {
+		// Another request resolved it meanwhile.
+		resolved, err = uc.entityToDTO(current)
+
+		return resolved, true, err
+	}
+
+	readDeviceInfo := current.DeviceInfo
+	info.GUIDUnresolved = nil
+
+	current.DeviceInfo, err = marshalDeviceInfo(info)
+	if err != nil {
+		return nil, false, err
+	}
+
+	current.LastUpdated = entity.Timestamp(time.Now())
+
+	moved, err := uc.moveToResolvedGUID(ctx, current, readDeviceInfo, amtUUID)
+	if err != nil || !moved {
+		return nil, false, err
+	}
+
+	uc.device.DestroyWsmanClient(dto.Device{GUID: placeholderGUID})
+
+	resolved, err = uc.GetByID(ctx, amtUUID, tenantID, false)
+
+	return resolved, true, err
+}
+
+// readPlaceholder reads the record under guid. info is its device info while
+// the record is still a placeholder, and nil once it no longer is.
+func (uc *UseCase) readPlaceholder(ctx context.Context, guid, tenantID string) (*entity.Device, *dto.DeviceInfo, error) {
+	current, err := uc.repo.GetByID(ctx, guid, tenantID)
+	if err != nil {
+		return nil, nil, ErrDatabase.Wrap("ResolveGUID", "uc.repo.GetByID", err)
+	}
+
+	if current == nil || current.GUID == "" {
+		return nil, nil, ErrNotFound
+	}
+
+	info, err := unmarshalDeviceInfo(current.DeviceInfo, current.GUID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if info == nil || info.GUIDUnresolved == nil || !*info.GUIDUnresolved {
+		return current, nil, nil
+	}
+
+	return current, info, nil
+}
+
+// moveToResolvedGUID re-keys placeholder d to amtUUID. A live record there is
+// a conflict; a soft-deleted one is restored with d's details. Otherwise only
+// guid, device info and lastUpdated are written, in one statement. It returns
+// false when the record no longer holds readDeviceInfo.
+func (uc *UseCase) moveToResolvedGUID(ctx context.Context, d *entity.Device, readDeviceInfo, amtUUID string) (bool, error) {
+	placeholderGUID := d.GUID
+
+	existing, err := uc.repo.GetByID(ctx, amtUUID, d.TenantID)
+	if err != nil {
+		return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.GetByID", err)
+	}
+
+	if existing != nil && existing.GUID != "" {
+		conflict := repoerrors.NotUniqueError{Console: ErrDeviceUseCase}
+		conflict.Console.Message = "this device is already registered as " + amtUUID
+
+		return false, conflict
+	}
+
+	d.GUID = amtUUID
+
+	restored, err := uc.repo.Restore(ctx, d)
+	if err != nil {
+		return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.Restore", err)
+	}
+
+	if restored {
+		if _, err := uc.repo.Delete(ctx, placeholderGUID, d.TenantID); err != nil {
+			return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.Delete", err)
+		}
+
+		return true, nil
+	}
+
+	moved, err := uc.repo.ChangeGUID(ctx, placeholderGUID, amtUUID, d.TenantID, readDeviceInfo, d.DeviceInfo, d.LastUpdated)
+	if err != nil {
+		return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.ChangeGUID", err)
+	}
+
+	return moved, nil
 }

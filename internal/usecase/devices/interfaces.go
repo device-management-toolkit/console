@@ -44,7 +44,18 @@ type (
 		GetDistinctTags(ctx context.Context, tenantID string) ([]string, error)
 		GetByTags(ctx context.Context, tags []string, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error)
 		Delete(ctx context.Context, guid, tenantID string) (bool, error)
+		// SoftDelete flags a live device as deleted, stamps deleteddate and
+		// clears its passwords. It returns false when no live device matches.
+		SoftDelete(ctx context.Context, guid, tenantID string) (bool, error)
+		// Restore revives the soft-deleted device with d's GUID and tenant,
+		// writing d over it and keeping its id and createddate. It returns
+		// false when no deleted device matches.
+		Restore(ctx context.Context, d *entity.Device) (bool, error)
 		Update(ctx context.Context, d *entity.Device) (bool, error)
+		// ChangeGUID moves a record from oldGUID to newGUID and writes deviceInfo
+		// and lastUpdated with it, in one statement; no other column is touched.
+		// It returns false when no record matches oldGUID with readDeviceInfo.
+		ChangeGUID(ctx context.Context, oldGUID, newGUID, tenantID, readDeviceInfo, deviceInfo, lastUpdated string) (bool, error)
 		Insert(ctx context.Context, d *entity.Device) (string, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]entity.Device, error)
 		// GetActivated returns every managed device: anything not left in Discovered,
@@ -70,6 +81,9 @@ type (
 		Delete(ctx context.Context, guid, tenantID string) error
 		Update(ctx context.Context, d *dto.Device, fields map[string]bool) (*dto.Device, error)
 		Insert(ctx context.Context, d *dto.Device) (*dto.Device, error)
+		// ResolveGUID retries the AMT UUID lookup for a device saved under a
+		// placeholder guid and returns the device as it stands afterwards.
+		ResolveGUID(ctx context.Context, guid, tenantID string) (*dto.Device, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]dto.Device, error)
 		// GetActivated returns every managed device: anything not left in Discovered,
 		// including legacy rows with no discovery information.
