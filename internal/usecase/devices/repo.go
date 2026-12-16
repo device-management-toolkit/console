@@ -643,6 +643,9 @@ func (uc *UseCase) probeFailed(hostname string, err error) error {
 	return ValidationError{}.Wrap("Insert", "resolveGUID", describeProbeFailure(hostname, err))
 }
 
+// resolveWriteAttempts: how often ResolveGUID retries a write that lost to an edit.
+const resolveWriteAttempts = 3
+
 // Winsock error numbers. On Windows the syscall.E* constants never match.
 const (
 	wsaeNetUnreach  = syscall.Errno(10051)
@@ -719,4 +722,160 @@ func isUnauthorized(err error) bool {
 	status, _, _ := strings.Cut(err.Error(), "\n")
 
 	return strings.Contains(status, "post received: 401") || strings.Contains(status, "failed digest auth")
+}
+
+// ResolveGUID retries the AMT UUID lookup for a device that was added under a
+// placeholder guid (deviceInfo.guidUnresolved) and returns the device as it
+// stands afterwards:
+//   - not a placeholder: unchanged;
+//   - the AMT UUID still cannot be read: a validation error with the reason,
+//     nothing changes;
+//   - AMT UUID read and unused: the record moves to that guid, same id;
+//   - AMT UUID belongs to a soft-deleted record: that record is restored with
+//     this record's details and the placeholder is removed;
+//   - AMT UUID belongs to a live record: a conflict error, nothing changes.
+func (uc *UseCase) ResolveGUID(ctx context.Context, guid, tenantID string) (*dto.Device, error) {
+	stored, err := uc.repo.GetByID(ctx, strings.ToLower(guid), tenantID)
+	if err != nil {
+		return nil, ErrDatabase.Wrap("ResolveGUID", "uc.repo.GetByID", err)
+	}
+
+	if stored == nil || stored.GUID == "" {
+		return nil, ErrNotFound
+	}
+
+	info, err := unmarshalDeviceInfo(stored.DeviceInfo, stored.GUID)
+	if err != nil {
+		return nil, err
+	}
+
+	if info == nil || info.GUIDUnresolved == nil || !*info.GUIDUnresolved {
+		return uc.entityToDTO(stored)
+	}
+
+	// A failed lookup is reported with the same short reason as on add. The
+	// record is not touched and stays a placeholder.
+	amtUUID, err := uc.resolveGUID(ctx, stored.Hostname, stored)
+	if err != nil {
+		return nil, err
+	}
+
+	placeholderGUID := stored.GUID
+
+	// The lookup is slow, so the record is read again. The write is retried
+	// when an edit lands between that read and the write.
+	for range resolveWriteAttempts {
+		resolved, done, err := uc.writeResolvedGUID(ctx, placeholderGUID, tenantID, amtUUID)
+		if err != nil || done {
+			return resolved, err
+		}
+	}
+
+	conflict := repoerrors.NotUniqueError{Console: ErrDeviceUseCase}
+	conflict.Console.Message = "the device was edited while it was being resolved; try again"
+
+	return nil, conflict
+}
+
+// writeResolvedGUID reads the placeholder and moves it to amtUUID. done is
+// false when an edit landed between the read and the write.
+func (uc *UseCase) writeResolvedGUID(ctx context.Context, placeholderGUID, tenantID, amtUUID string) (resolved *dto.Device, done bool, err error) {
+	current, info, err := uc.readPlaceholder(ctx, placeholderGUID, tenantID)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if info == nil {
+		// Another request resolved it meanwhile.
+		resolved, err = uc.entityToDTO(current)
+
+		return resolved, true, err
+	}
+
+	readDeviceInfo := current.DeviceInfo
+	info.GUIDUnresolved = nil
+
+	current.DeviceInfo, err = marshalDeviceInfo(info)
+	if err != nil {
+		return nil, false, err
+	}
+
+	current.LastUpdated = entity.Timestamp(time.Now())
+
+	moved, err := uc.moveToResolvedGUID(ctx, current, readDeviceInfo, amtUUID)
+	if err != nil || !moved {
+		return nil, false, err
+	}
+
+	uc.device.DestroyWsmanClient(dto.Device{GUID: placeholderGUID})
+
+	resolved, err = uc.GetByID(ctx, amtUUID, tenantID, false)
+
+	return resolved, true, err
+}
+
+// readPlaceholder reads the record under guid. info is its device info while
+// the record is still a placeholder, and nil once it no longer is.
+func (uc *UseCase) readPlaceholder(ctx context.Context, guid, tenantID string) (*entity.Device, *dto.DeviceInfo, error) {
+	current, err := uc.repo.GetByID(ctx, guid, tenantID)
+	if err != nil {
+		return nil, nil, ErrDatabase.Wrap("ResolveGUID", "uc.repo.GetByID", err)
+	}
+
+	if current == nil || current.GUID == "" {
+		return nil, nil, ErrNotFound
+	}
+
+	info, err := unmarshalDeviceInfo(current.DeviceInfo, current.GUID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if info == nil || info.GUIDUnresolved == nil || !*info.GUIDUnresolved {
+		return current, nil, nil
+	}
+
+	return current, info, nil
+}
+
+// moveToResolvedGUID re-keys placeholder d to amtUUID. A live record there is
+// a conflict; a soft-deleted one is restored with d's details. Otherwise only
+// guid, device info and lastUpdated are written, in one statement. It returns
+// false when the record no longer holds readDeviceInfo.
+func (uc *UseCase) moveToResolvedGUID(ctx context.Context, d *entity.Device, readDeviceInfo, amtUUID string) (bool, error) {
+	placeholderGUID := d.GUID
+
+	existing, err := uc.repo.GetByID(ctx, amtUUID, d.TenantID)
+	if err != nil {
+		return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.GetByID", err)
+	}
+
+	if existing != nil && existing.GUID != "" {
+		conflict := repoerrors.NotUniqueError{Console: ErrDeviceUseCase}
+		conflict.Console.Message = "this device is already registered as " + amtUUID
+
+		return false, conflict
+	}
+
+	d.GUID = amtUUID
+
+	restored, err := uc.repo.Restore(ctx, d)
+	if err != nil {
+		return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.Restore", err)
+	}
+
+	if restored {
+		if _, err := uc.repo.Delete(ctx, placeholderGUID, d.TenantID); err != nil {
+			return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.Delete", err)
+		}
+
+		return true, nil
+	}
+
+	moved, err := uc.repo.ChangeGUID(ctx, placeholderGUID, amtUUID, d.TenantID, readDeviceInfo, d.DeviceInfo, d.LastUpdated)
+	if err != nil {
+		return false, ErrDatabase.Wrap("ResolveGUID", "uc.repo.ChangeGUID", err)
+	}
+
+	return moved, nil
 }

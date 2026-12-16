@@ -7,6 +7,7 @@ const (
 	fieldTenantID             = "tenantid"
 	fieldGUID                 = "guid"
 	fieldID                   = "id"
+	fieldDeviceInfo           = "deviceinfo"
 	fieldProfileName          = "profilename"
 	fieldConfigName           = "configname"
 	fieldDomainSuffix         = "domainsuffix"

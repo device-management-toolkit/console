@@ -735,3 +735,53 @@ func TestDeviceRepo_Restore_NoDeletedMatch(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 }
+
+// TestDeviceRepo_ChangeGUID_SetsOnlyThreeFields: the update is keyed by the old
+// guid, tenant and the deviceinfo that was read, and writes the new guid,
+// deviceinfo and lastupdated only.
+func TestDeviceRepo_ChangeGUID_SetsOnlyThreeFields(t *testing.T) {
+	t.Parallel()
+
+	db, md, cc := newMonitoredDB(t)
+	md.AddResponses(updateResponse(1))
+
+	repo := mongo.NewDeviceRepo(db)
+
+	ok, err := repo.ChangeGUID(context.Background(), "g1", "g2", "t1", `{"guidUnresolved":true}`, `{}`, "2026-12-01T00:00:00.000000000Z")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	cmd, found := cc.byName("update")
+	require.True(t, found, "expected an update command to be sent")
+
+	set := updateSetKeys(t, cmd)
+	require.Contains(t, set, "guid")
+	require.Contains(t, set, "deviceinfo")
+	require.Contains(t, set, "lastupdated")
+	require.Len(t, set, 3, "ChangeGUID must touch nothing else")
+
+	filter := updateFilterKeys(t, cmd)
+	require.Contains(t, filter, "guid")
+	require.Contains(t, filter, "tenantid")
+	require.Contains(t, filter, "deviceinfo", "an edited document must not be overwritten")
+	require.Contains(t, filter, "isdeleted", "a soft-deleted document must not be moved")
+}
+
+// TestDeviceRepo_ChangeGUID_NoMatch: a missing device, or an identifier that
+// is not well-formed, reports false without error.
+func TestDeviceRepo_ChangeGUID_NoMatch(t *testing.T) {
+	t.Parallel()
+
+	db, md := newMockedDB(t)
+	md.AddResponses(updateResponse(0))
+
+	repo := mongo.NewDeviceRepo(db)
+
+	ok, err := repo.ChangeGUID(context.Background(), "g1", "g2", "t1", `{"guidUnresolved":true}`, `{}`, "2026-12-01T00:00:00.000000000Z")
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	ok, err = repo.ChangeGUID(context.Background(), "g1", "bad guid$", "t1", "", "", "")
+	require.NoError(t, err)
+	require.False(t, ok)
+}

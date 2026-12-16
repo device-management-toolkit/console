@@ -19,6 +19,7 @@ import (
 	"github.com/device-management-toolkit/console/internal/controller/httpapi/middleware"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/mocks"
+	"github.com/device-management-toolkit/console/internal/repoerrors"
 	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
 	"github.com/device-management-toolkit/console/pkg/logger"
@@ -301,6 +302,26 @@ func TestDevicesRoutes(t *testing.T) {
 			requestBody:  requestDevice,
 			tenantID:     "tenantId",
 			expectedCode: http.StatusCreated,
+		},
+		{
+			name:   "resolve device guid",
+			method: http.MethodPost,
+			url:    "/api/v1/devices/resolve/placeholder",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().ResolveGUID(context.Background(), "placeholder", "").Return(&dto.Device{GUID: "amt-uuid"}, nil)
+			},
+			response:     &dto.Device{GUID: "amt-uuid"},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "resolve device guid - already registered",
+			method: http.MethodPost,
+			url:    "/api/v1/devices/resolve/placeholder",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().ResolveGUID(context.Background(), "placeholder", "").Return(nil, repoerrors.NotUniqueError{})
+			},
+			response:     repoerrors.NotUniqueError{},
+			expectedCode: http.StatusConflict,
 		},
 		{
 			name:   "update device",
