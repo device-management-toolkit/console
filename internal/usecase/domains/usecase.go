@@ -24,7 +24,7 @@ import (
 
 // Object storage field name constants for domain certificates.
 const (
-	certStoreFieldCert = "cert"
+	certStoreFieldFingerprint = "pfx_sha256"
 )
 
 // ObjectStorager extends security.Storager with object storage capabilities.
@@ -61,8 +61,9 @@ var (
 	ErrCertExpiration           = CertExpirationError{Console: ErrDomainsUseCase}
 	ErrCertDomainSuffix         = CertDomainSuffixError{Console: ErrDomainsUseCase}
 	ErrCertStore                = CertStoreError{Console: ErrDomainsUseCase}
-	errVaultCertDataIncomplete  = errors.New("vault domain certificate data is incomplete")
 	errVaultCertPasswordMissing = errors.New("vault domain certificate password is missing")
+	errVaultCertMismatch        = errors.New("the password stored in vault does not match the domain certificate; re-upload the certificate")
+	errVaultNotConfigured       = errors.New("the domain certificate password is stored in vault, but vault is not configured")
 )
 
 // domainCertKey generates the key path for storing domain certificates in Vault.
@@ -71,11 +72,9 @@ func domainCertKey(tenantID, profileName string) string {
 	return fmt.Sprintf("certs/domains/%s/%s", tenantID, profileName)
 }
 
-// domainCertKeyForPFX scopes a Vault key to the certificate contents.
-func domainCertKeyForPFX(tenantID, profileName, pfx string) string {
-	digest := sha256.Sum256([]byte(pfx))
-
-	return fmt.Sprintf("%s/%x", domainCertKey(tenantID, profileName), digest)
+// pfxFingerprint identifies the PFX a Vault secret belongs to.
+func pfxFingerprint(pfx string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(pfx)))
 }
 
 // History - getting translate history from store.
@@ -150,25 +149,18 @@ func (uc *UseCase) GetByNameWithCert(ctx context.Context, domainName, tenantID s
 	return uc.attachVaultCert(data, tenantID)
 }
 
-// attachVaultCert fills in the cert password (and legacy cert) from Vault when it is not in the DB row.
+// attachVaultCert fills in the cert password from Vault when it is not in the DB row.
 func (uc *UseCase) attachVaultCert(data *entity.Domain, tenantID string) (*entity.Domain, error) {
-	if uc.certStore == nil {
+	if data.ProvisioningCert == "" || data.ProvisioningCertPassword != "" {
 		return data, nil
 	}
 
 	objStore, ok := uc.certStore.(ObjectStorager)
 	if !ok {
-		return data, nil
-	}
-
-	if data.ProvisioningCert != "" && data.ProvisioningCertPassword != "" {
-		return data, nil
+		return nil, ErrCertStore.Wrap("GetByNameWithCert", "uc.certStore", errVaultNotConfigured)
 	}
 
 	certKey := domainCertKey(tenantID, data.ProfileName)
-	if data.ProvisioningCert != "" {
-		certKey = domainCertKeyForPFX(tenantID, data.ProfileName, data.ProvisioningCert)
-	}
 
 	certData, err := objStore.GetObject(certKey)
 	if err != nil {
@@ -177,28 +169,17 @@ func (uc *UseCase) attachVaultCert(data *entity.Domain, tenantID string) (*entit
 		return nil, ErrCertStore.Wrap("GetByNameWithCert", "objStore.GetObject", err)
 	}
 
-	if data.ProvisioningCert == "" {
-		// Legacy record: both cert and password came from Vault.
-		cert, certOK := certData[certStoreFieldCert]
-
-		password, passwordOK := certData["password"]
-		if !certOK || !passwordOK {
-			uc.log.Warn("Vault domain certificate data is incomplete: %s", certKey)
-
-			return nil, ErrCertStore.Wrap("GetByNameWithCert", "objStore.GetObject", errVaultCertDataIncomplete)
-		}
-
-		data.ProvisioningCert = cert
-		data.ProvisioningCertPassword = password
-
-		return data, nil
-	}
-
 	password, ok := certData["password"]
 	if !ok {
 		uc.log.Warn("Vault domain certificate password is missing: %s", certKey)
 
 		return nil, ErrCertStore.Wrap("GetByNameWithCert", "objStore.GetObject", errVaultCertPasswordMissing)
+	}
+
+	if certData[certStoreFieldFingerprint] != pfxFingerprint(data.ProvisioningCert) {
+		uc.log.Warn("Vault domain certificate password does not match the stored certificate: %s", certKey)
+
+		return nil, ErrCertStore.Wrap("GetByNameWithCert", "objStore.GetObject", errVaultCertMismatch)
 	}
 
 	data.ProvisioningCertPassword = password
@@ -228,12 +209,10 @@ func (uc *UseCase) Delete(ctx context.Context, domainName, tenantID string) erro
 	}
 
 	if uc.certStore != nil {
-		var pfx string
 		if stored != nil {
-			pfx = stored.ProvisioningCert
-			uc.deleteCertFromVault(tenantID, stored.ProfileName, pfx)
+			uc.deleteCertFromVault(tenantID, stored.ProfileName)
 		} else {
-			uc.deleteCertFromVault(tenantID, domainName, pfx)
+			uc.deleteCertFromVault(tenantID, domainName)
 		}
 	}
 
@@ -257,8 +236,8 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Domain) (*dto.Domain, erro
 	encryptedNewPassword := d1.ProvisioningCertPassword
 
 	d1.ExpirationDate = oldDomain.ExpirationDate
-	d1.ProvisioningCert = oldDomain.ProvisioningCert
-	d1.ProvisioningCertPassword = oldDomain.ProvisioningCertPassword
+	d1.ProvisioningCert = snapshot.ProvisioningCert
+	d1.ProvisioningCertPassword = snapshot.ProvisioningCertPassword
 
 	if d.ProvisioningCert == "" && normalizeDNSName(d.DomainSuffix) != normalizeDNSName(oldDomain.DomainSuffix) {
 		if err := uc.checkStoredCertSuffix(oldDomain, d.DomainSuffix); err != nil {
@@ -270,8 +249,6 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Domain) (*dto.Domain, erro
 		if err := uc.applyCertUpdate(d, d1, encryptedNewPassword); err != nil {
 			return nil, err
 		}
-	} else if err := uc.preserveStoredCertFields(snapshot, d.TenantID, d1); err != nil {
-		return nil, err
 	}
 
 	updated, err := uc.repo.Update(ctx, d1)
@@ -281,6 +258,15 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Domain) (*dto.Domain, erro
 
 	if !updated {
 		return nil, ErrNotFound
+	}
+
+	if d.ProvisioningCert != "" {
+		if err := uc.storeCertInVault("Update", d, d1); err != nil {
+			// Put the previous row back so the old certificate keeps matching the old password in Vault.
+			uc.restoreDomain(ctx, snapshot)
+
+			return nil, err
+		}
 	}
 
 	updateDomain, err := uc.repo.GetByName(ctx, d.ProfileName, d.TenantID)
@@ -318,60 +304,6 @@ func (uc *UseCase) loadForUpdate(ctx context.Context, d *dto.Domain) (snapshot, 
 	return &raw, old, nil
 }
 
-// preserveStoredCertFields keeps the old cert and password as they are when the update has no new cert.
-func (uc *UseCase) preserveStoredCertFields(stored *entity.Domain, tenantID string, updated *entity.Domain) error {
-	objStore, ok := uc.certStore.(ObjectStorager)
-	if !ok {
-		return nil
-	}
-
-	if stored.ProvisioningCert != "" && stored.ProvisioningCertPassword != "" {
-		updated.ProvisioningCert = stored.ProvisioningCert
-		updated.ProvisioningCertPassword = stored.ProvisioningCertPassword
-
-		return nil
-	}
-
-	certKey := domainCertKey(tenantID, stored.ProfileName)
-	if stored.ProvisioningCert != "" {
-		certKey = domainCertKeyForPFX(tenantID, stored.ProfileName, stored.ProvisioningCert)
-	}
-
-	certData, err := objStore.GetObject(certKey)
-	if err != nil {
-		uc.log.Warn("Failed to retrieve domain certificate password from Vault during update: %v", err)
-
-		return ErrCertStore.Wrap("Update", "objStore.GetObject", err)
-	}
-
-	if stored.ProvisioningCert == "" {
-		_, certOK := certData[certStoreFieldCert]
-
-		_, passwordOK := certData["password"]
-		if !certOK || !passwordOK {
-			uc.log.Warn("Vault domain certificate data is incomplete during update: %s", certKey)
-
-			return ErrCertStore.Wrap("Update", "objStore.GetObject", errVaultCertDataIncomplete)
-		}
-
-		updated.ProvisioningCert = ""
-		updated.ProvisioningCertPassword = ""
-
-		return nil
-	}
-
-	if _, passwordInVault := certData["password"]; !passwordInVault {
-		uc.log.Warn("Vault domain certificate password is missing during update: %s", certKey)
-
-		return ErrCertStore.Wrap("Update", "objStore.GetObject", errVaultCertPasswordMissing)
-	}
-
-	updated.ProvisioningCert = stored.ProvisioningCert
-	updated.ProvisioningCertPassword = ""
-
-	return nil
-}
-
 func (uc *UseCase) Insert(ctx context.Context, d *dto.Domain) (*dto.Domain, error) {
 	cert, err := DecryptAndCheckCertExpiration(*d)
 	if err != nil {
@@ -389,13 +321,24 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Domain) (*dto.Domain, erro
 
 	d1.ExpirationDate = cert.NotAfter.Format(time.RFC3339)
 
-	if err := uc.storeCertInVault("Insert", d, d1); err != nil {
-		return nil, err
+	// With Vault the password lives only in Vault, so the row keeps the PFX and no password.
+	if _, ok := uc.certStore.(ObjectStorager); ok {
+		d1.ProvisioningCertPassword = ""
 	}
 
+	// Insert the row first so a duplicate name fails before the existing domain's Vault secret is touched.
 	_, err = uc.repo.Insert(ctx, d1)
 	if err != nil {
 		return nil, ErrDatabase.Wrap("Insert", "uc.repo.Insert", err)
+	}
+
+	if err := uc.storeCertInVault("Insert", d, d1); err != nil {
+		// A row without its password cannot be used, so remove it.
+		if _, delErr := uc.repo.Delete(ctx, d1.ProfileName, d1.TenantID); delErr != nil {
+			uc.log.Warn("Failed to remove domain after its password could not be stored in Vault: %v", delErr)
+		}
+
+		return nil, err
 	}
 
 	newDomain, err := uc.repo.GetByName(ctx, d.ProfileName, d.TenantID)
@@ -423,7 +366,11 @@ func (uc *UseCase) applyCertUpdate(d *dto.Domain, d1 *entity.Domain, encryptedPa
 	d1.ProvisioningCert = d.ProvisioningCert
 	d1.ProvisioningCertPassword = encryptedPassword
 
-	return uc.storeCertInVault("Update", d, d1)
+	if _, ok := uc.certStore.(ObjectStorager); ok {
+		d1.ProvisioningCertPassword = ""
+	}
+
+	return nil
 }
 
 func (uc *UseCase) checkStoredCertSuffix(stored *entity.Domain, domainSuffix string) error {
@@ -448,7 +395,7 @@ func (uc *UseCase) checkStoredCertSuffix(stored *entity.Domain, domainSuffix str
 	return CheckCertDomainSuffix(cert, domainSuffix)
 }
 
-// storeCertInVault writes the password under a PFX-specific key before the DB update.
+// storeCertInVault writes the password and the PFX fingerprint under the domain's single key, after the DB write.
 func (uc *UseCase) storeCertInVault(operation string, d *dto.Domain, d1 *entity.Domain) error {
 	if uc.certStore == nil {
 		return nil
@@ -459,10 +406,11 @@ func (uc *UseCase) storeCertInVault(operation string, d *dto.Domain, d1 *entity.
 		return nil
 	}
 
-	certKey := domainCertKeyForPFX(d1.TenantID, d1.ProfileName, d.ProvisioningCert)
+	certKey := domainCertKey(d1.TenantID, d1.ProfileName)
 
 	err := objStore.SetObject(certKey, map[string]string{
-		"password": d.ProvisioningCertPassword,
+		"password":                d.ProvisioningCertPassword,
+		certStoreFieldFingerprint: pfxFingerprint(d.ProvisioningCert),
 	})
 	if err != nil {
 		uc.log.Warn("Failed to write domain certificate password to Vault: %v", err)
@@ -470,28 +418,30 @@ func (uc *UseCase) storeCertInVault(operation string, d *dto.Domain, d1 *entity.
 		return ErrCertStore.Wrap(operation, "objStore.SetObject", err)
 	}
 
-	d1.ProvisioningCert = d.ProvisioningCert
-	d1.ProvisioningCertPassword = ""
-
 	uc.log.Info("Domain certificate password stored in Vault, pfx stored as-is in database: %s", certKey)
 
 	return nil
 }
 
-// deleteCertFromVault removes legacy and PFX-specific domain secrets.
-func (uc *UseCase) deleteCertFromVault(tenantID, profileName, pfx string) {
-	keys := []string{domainCertKey(tenantID, profileName)}
-	if pfx != "" {
-		keys = append(keys, domainCertKeyForPFX(tenantID, profileName, pfx))
+// restoreDomain puts a previous row back after a failed Vault write. A failure here is logged; the
+// fingerprint check then reports the mismatch on the next read.
+func (uc *UseCase) restoreDomain(ctx context.Context, previous *entity.Domain) {
+	if _, err := uc.repo.Update(ctx, previous); err != nil {
+		uc.log.Warn("Failed to restore domain %s after a Vault write error: %v", previous.ProfileName, err)
+	}
+}
+
+// deleteCertFromVault removes the domain's certificate password from Vault.
+func (uc *UseCase) deleteCertFromVault(tenantID, profileName string) {
+	key := domainCertKey(tenantID, profileName)
+
+	if err := uc.certStore.DeleteKeyValue(key); err != nil {
+		uc.log.Warn("Failed to delete domain certificate from Vault: %v", err)
+
+		return
 	}
 
-	for _, key := range keys {
-		if err := uc.certStore.DeleteKeyValue(key); err != nil {
-			uc.log.Warn("Failed to delete domain certificate from Vault: %v", err)
-		} else {
-			uc.log.Info("Domain certificate deleted from Vault: %s", key)
-		}
-	}
+	uc.log.Info("Domain certificate deleted from Vault: %s", key)
 }
 
 func DecryptAndCheckCertExpiration(domain dto.Domain) (*x509.Certificate, error) {
