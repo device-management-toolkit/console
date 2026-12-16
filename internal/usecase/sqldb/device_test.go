@@ -61,7 +61,10 @@ func setupDeviceTable(t *testing.T) *sql.DB {
 			producttype TEXT NOT NULL DEFAULT '',
 			connectiontype TEXT NOT NULL DEFAULT '',
 			isdeleted BOOLEAN NOT NULL DEFAULT FALSE,
-			deleteddate TEXT NOT NULL DEFAULT ''
+			deleteddate TEXT NOT NULL DEFAULT '',
+			pendingpassword TEXT,
+			pendingmebxpassword TEXT,
+			tlsissuedcert TEXT
 		);
 	`,
 	)
