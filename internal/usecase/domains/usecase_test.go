@@ -56,17 +56,36 @@ func domainsTest(t *testing.T) (*domains.UseCase, *mocks.MockDomainsRepository) 
 }
 
 // mockObjectStore satisfies the domains.ObjectStorager interface for tests.
+// It returns object (or an empty map) from GetObject and records writes and
+// deletes; a delete removes the entry, like the real store.
 type mockObjectStore struct {
-	setObjectErr error
+	object         map[string]string
+	setObjectCalls int
+	deletedKeys    []string
 }
 
 func (m *mockObjectStore) GetKeyValue(_ string) (string, error) { return "", nil }
 func (m *mockObjectStore) SetKeyValue(_, _ string) error        { return nil }
-func (m *mockObjectStore) DeleteKeyValue(_ string) error        { return nil }
+func (m *mockObjectStore) DeleteKeyValue(key string) error {
+	m.deletedKeys = append(m.deletedKeys, key)
+	m.object = nil
+
+	return nil
+}
+
 func (m *mockObjectStore) GetObject(_ string) (map[string]string, error) {
+	if m.object != nil {
+		return m.object, nil
+	}
+
 	return map[string]string{}, nil
 }
-func (m *mockObjectStore) SetObject(_ string, _ map[string]string) error { return m.setObjectErr }
+
+func (m *mockObjectStore) SetObject(_ string, _ map[string]string) error {
+	m.setObjectCalls++
+
+	return nil
+}
 
 // mockBasicStore satisfies security.Storager only (not ObjectStorager).
 type mockBasicStore struct{}
@@ -566,7 +585,7 @@ func TestUpdateCertStore(t *testing.T) {
 	}
 
 	// Entity expected by repo.Update when no cert update and the domain is Vault-backed
-	// (cert fields must be cleared so they are not written to the DB).
+	// (the row's empty cert fields are written back as they were).
 	vaultBackedUpdateEntity := &entity.Domain{
 		ProfileName: "example-domain",
 		TenantID:    "tenant-id-456",
@@ -583,14 +602,16 @@ func TestUpdateCertStore(t *testing.T) {
 		Version:                  "1.0.0",
 	}
 
-	// Entity expected by repo.Update after a cert-update with Vault storage:
-	// cert is stripped from the DB record after being written to Vault.
+	// Entity expected by repo.Update after a cert-update with a cert store configured:
+	// the cert and its encrypted password are stored in the DB record.
 	certUpdateEntity := &entity.Domain{
-		ProfileName:    "example-domain",
-		DomainSuffix:   "vprodemo.com",
-		TenantID:       "tenant-id-456",
-		ExpirationDate: "2033-08-01T07:12:09Z",
-		Version:        "1.0.0",
+		ProfileName:              "example-domain",
+		DomainSuffix:             "vprodemo.com",
+		TenantID:                 "tenant-id-456",
+		ProvisioningCert:         generateTestPFX(),
+		ProvisioningCertPassword: "encrypted",
+		ExpirationDate:           "2033-08-01T07:12:09Z",
+		Version:                  "1.0.0",
 	}
 
 	// Shared DTO returned by the final GetByName call for non-cert scenarios.
@@ -619,8 +640,8 @@ func TestUpdateCertStore(t *testing.T) {
 	}{
 		{
 			// Vault-backed domain has an empty ProvisioningCert in the DB.
-			// The else-if branch must clear cert fields so they are not written back.
-			name:      "vault-backed domain: cert fields cleared in DB on no-cert update",
+			// The row's empty cert fields must be written back unchanged.
+			name:      "vault-backed domain: empty cert fields kept in DB on no-cert update",
 			certStore: &mockObjectStore{},
 			input:     noCertDTO,
 			mock: func(repo *mocks.MockDomainsRepository) {
@@ -639,7 +660,7 @@ func TestUpdateCertStore(t *testing.T) {
 		},
 		{
 			// Legacy domain stores its cert directly in the DB (ProvisioningCert != "").
-			// The else-if branch must NOT clear cert fields so the DB record is preserved.
+			// The cert fields must be preserved so the DB record is not wiped.
 			name:      "legacy domain: cert fields preserved in DB on no-cert update",
 			certStore: &mockObjectStore{},
 			input:     noCertDTO,
@@ -679,8 +700,8 @@ func TestUpdateCertStore(t *testing.T) {
 		},
 		{
 			// When a new certificate is provided and the store is an ObjectStorager,
-			// the cert must be written to Vault and the DB entity must have empty cert fields.
-			name:      "cert update: certificate written to vault and cleared from DB record",
+			// the cert and its encrypted password must be stored in the DB record.
+			name:      "cert update: certificate stored in DB record",
 			certStore: &mockObjectStore{},
 			input:     certDTO,
 			mock: func(repo *mocks.MockDomainsRepository) {
@@ -696,19 +717,6 @@ func TestUpdateCertStore(t *testing.T) {
 			},
 			res: certReturnDTO,
 			err: nil,
-		},
-		{
-			// A Vault write failure must surface as ErrCertStore, not a generic error.
-			name:      "cert update: vault write error returns ErrCertStore",
-			certStore: &mockObjectStore{setObjectErr: errors.New("vault unavailable")},
-			input:     certDTO,
-			mock: func(repo *mocks.MockDomainsRepository) {
-				repo.EXPECT().
-					GetByName(context.Background(), "example-domain", "tenant-id-456").
-					Return(newVaultBackedOldDomain(), nil)
-			},
-			res: (*dto.Domain)(nil),
-			err: domains.ErrCertStore,
 		},
 	}
 
@@ -805,6 +813,305 @@ func TestInsert(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newCertUpdateDTO returns an update request that carries a new certificate.
+func newCertUpdateDTO() *dto.Domain {
+	return &dto.Domain{
+		ProfileName:              "example-domain",
+		DomainSuffix:             "vprodemo.com",
+		TenantID:                 "tenant-id-456",
+		ProvisioningCert:         generateTestPFX(),
+		ProvisioningCertPassword: "P@ssw0rd",
+		Version:                  "1.0.0",
+	}
+}
+
+// newCertInDBEntity returns the row expected after a certificate is stored:
+// the PFX and the encrypted password live in the database.
+func newCertInDBEntity() *entity.Domain {
+	return &entity.Domain{
+		ProfileName:              "example-domain",
+		DomainSuffix:             "vprodemo.com",
+		TenantID:                 "tenant-id-456",
+		ProvisioningCert:         generateTestPFX(),
+		ProvisioningCertPassword: "encrypted",
+		ExpirationDate:           "2033-08-01T07:12:09Z",
+		Version:                  "1.0.0",
+	}
+}
+
+func TestInsertWithCertStoreKeepsCertInDB(t *testing.T) {
+	t.Parallel()
+
+	store := &mockObjectStore{}
+	useCase, repo := domainsTestWithStore(t, store)
+
+	stored := &entity.Domain{
+		ProfileName:                   "new-domain",
+		DomainSuffix:                  "vprodemo.com",
+		ProvisioningCert:              generateTestPFX(),
+		ProvisioningCertStorageFormat: "string",
+		ProvisioningCertPassword:      "encrypted",
+		TenantID:                      "tenant-id-789",
+		ExpirationDate:                "2033-08-01T07:12:09Z",
+		Version:                       "1.0.0",
+	}
+
+	repo.EXPECT().Insert(context.Background(), stored).Return("unique-domain-id", nil)
+	repo.EXPECT().GetByName(context.Background(), "new-domain", "tenant-id-789").Return(stored, nil)
+
+	_, err := useCase.Insert(context.Background(), &dto.Domain{
+		ProfileName:                   "new-domain",
+		DomainSuffix:                  "vprodemo.com",
+		ProvisioningCert:              generateTestPFX(),
+		ProvisioningCertStorageFormat: "string",
+		ProvisioningCertPassword:      "P@ssw0rd",
+		TenantID:                      "tenant-id-789",
+		Version:                       "1.0.0",
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, 0, store.setObjectCalls)
+}
+
+// A failed insert must not touch the cert store: an entry under the same key
+// belongs to an existing legacy domain, not to the rejected request.
+func TestInsertFailureWithCertStoreLeavesCertStoreUntouched(t *testing.T) {
+	t.Parallel()
+
+	store := &mockObjectStore{}
+	useCase, repo := domainsTestWithStore(t, store)
+
+	repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", domains.ErrDatabase)
+
+	_, err := useCase.Insert(context.Background(), &dto.Domain{
+		ProfileName:              "new-domain",
+		DomainSuffix:             "vprodemo.com",
+		ProvisioningCert:         generateTestPFX(),
+		ProvisioningCertPassword: "P@ssw0rd",
+		TenantID:                 "tenant-id-789",
+	})
+
+	require.Error(t, err)
+	require.Equal(t, 0, store.setObjectCalls)
+	require.Empty(t, store.deletedKeys)
+}
+
+func TestUpdateWithCertStoreKeepsCertInDB(t *testing.T) {
+	t.Parallel()
+
+	store := &mockObjectStore{}
+	useCase, repo := domainsTestWithStore(t, store)
+
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").
+		Return(&entity.Domain{
+			ProfileName:              "example-domain",
+			DomainSuffix:             "vprodemo.com",
+			TenantID:                 "tenant-id-456",
+			ProvisioningCert:         "old-cert",
+			ProvisioningCertPassword: "old-encrypted",
+			Version:                  "1.0.0",
+		}, nil)
+	repo.EXPECT().Update(context.Background(), newCertInDBEntity()).Return(true, nil)
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").
+		Return(newCertInDBEntity(), nil)
+
+	_, err := useCase.Update(context.Background(), newCertUpdateDTO())
+
+	require.NoError(t, err)
+	require.Equal(t, 0, store.setObjectCalls)
+	require.Empty(t, store.deletedKeys, "a row that already had a cert has no legacy entry to delete")
+}
+
+// newLegacyVaultStore returns a cert store holding the entry of a domain saved
+// before certificates were kept in the database.
+func newLegacyVaultStore() *mockObjectStore {
+	return &mockObjectStore{object: map[string]string{"cert": "vault-cert", "password": "vault-plain-password"}}
+}
+
+// newLegacyVaultRow returns the row of such a domain: its cert columns are empty.
+func newLegacyVaultRow() *entity.Domain {
+	return &entity.Domain{
+		ProfileName:  "example-domain",
+		DomainSuffix: "vprodemo.com",
+		TenantID:     "tenant-id-456",
+		Version:      "1.0.0",
+	}
+}
+
+func TestUpdateOfLegacyVaultDomainMovesItToDB(t *testing.T) {
+	t.Parallel()
+
+	store := newLegacyVaultStore()
+	useCase, repo := domainsTestWithStore(t, store)
+
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").Return(newLegacyVaultRow(), nil)
+	repo.EXPECT().Update(context.Background(), newCertInDBEntity()).Return(true, nil)
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").
+		Return(newCertInDBEntity(), nil)
+
+	_, err := useCase.Update(context.Background(), newCertUpdateDTO())
+
+	require.NoError(t, err)
+	require.Equal(t, 0, store.setObjectCalls)
+	require.Empty(t, store.deletedKeys, "the legacy cert-store entry is left in place")
+}
+
+// memDomainsRepo is an in-memory domains repository whose Update overwrites the
+// whole row, like the real ones. onRead, when set, runs once right after a
+// GetByName snapshot is taken, to run another request in between.
+type memDomainsRepo struct {
+	row    entity.Domain
+	onRead func()
+}
+
+func (r *memDomainsRepo) GetCount(context.Context, string) (int, error) { return 1, nil }
+func (r *memDomainsRepo) Get(context.Context, int, int, string) ([]entity.Domain, error) {
+	return nil, nil
+}
+
+func (r *memDomainsRepo) GetDomainByDomainSuffix(context.Context, string, string) (*entity.Domain, error) {
+	return nil, nil
+}
+
+func (r *memDomainsRepo) GetByName(_ context.Context, _, _ string) (*entity.Domain, error) {
+	snap := r.row
+
+	if f := r.onRead; f != nil {
+		r.onRead = nil
+
+		f()
+	}
+
+	return &snap, nil
+}
+
+func (r *memDomainsRepo) Delete(context.Context, string, string) (bool, error) { return true, nil }
+func (r *memDomainsRepo) Update(_ context.Context, d *entity.Domain) (bool, error) {
+	r.row = *d
+
+	return true, nil
+}
+
+func (r *memDomainsRepo) Insert(context.Context, *entity.Domain) (string, error) { return "", nil }
+
+// Request B (no new cert) reads a legacy row with an empty cert; request A (new
+// cert) then runs to completion; B writes its stale snapshot back. The domain
+// must still have a certificate: the legacy cert-store entry stays readable.
+func TestUpdateRaceStaleWriteBackKeepsLegacyCertificate(t *testing.T) {
+	t.Parallel()
+
+	store := newLegacyVaultStore()
+	repo := &memDomainsRepo{row: *newLegacyVaultRow()}
+	useCase := domains.New(repo, logger.New("error"), mocks.MockCrypto{}, store)
+
+	repo.onRead = func() {
+		_, err := useCase.Update(context.Background(), newCertUpdateDTO())
+		require.NoError(t, err)
+		require.NotEmpty(t, repo.row.ProvisioningCert, "A stored its cert in the row")
+	}
+
+	_, err := useCase.Update(context.Background(), &dto.Domain{
+		ProfileName:  "example-domain",
+		DomainSuffix: "vprodemo.com",
+		TenantID:     "tenant-id-456",
+		Version:      "1.0.0",
+	})
+	require.NoError(t, err)
+
+	got, err := useCase.GetByNameWithCert(context.Background(), "example-domain", "tenant-id-456")
+	require.NoError(t, err)
+	require.NotEmpty(t, got.ProvisioningCert, "domain has no certificate anywhere")
+	require.Empty(t, store.deletedKeys)
+}
+
+// Without a cert store, an update with a new PFX of a row with an empty cert
+// stores the cert in the row.
+func TestUpdateOfEmptyCertRowWithoutCertStoreStoresCertInDB(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo := domainsTest(t)
+
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").Return(newLegacyVaultRow(), nil)
+	repo.EXPECT().Update(context.Background(), newCertInDBEntity()).Return(true, nil)
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").
+		Return(newCertInDBEntity(), nil)
+
+	_, err := useCase.Update(context.Background(), newCertUpdateDTO())
+
+	require.NoError(t, err)
+}
+
+// An update without a new certificate must write the row back as it was: the
+// cert-store copy (with its plaintext password) must not leak into the row.
+func TestUpdateOfLegacyVaultDomainWithoutCertLeavesRowAsIs(t *testing.T) {
+	t.Parallel()
+
+	store := newLegacyVaultStore()
+	useCase, repo := domainsTestWithStore(t, store)
+
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").Return(newLegacyVaultRow(), nil)
+	repo.EXPECT().Update(context.Background(), &entity.Domain{
+		ProfileName:  "example-domain",
+		DomainSuffix: "vprodemo.com",
+		TenantID:     "tenant-id-456",
+		Version:      "1.0.0",
+	}).Return(true, nil)
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").Return(newLegacyVaultRow(), nil)
+
+	_, err := useCase.Update(context.Background(), &dto.Domain{
+		ProfileName:  "example-domain",
+		DomainSuffix: "vprodemo.com",
+		TenantID:     "tenant-id-456",
+		Version:      "1.0.0",
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, 0, store.setObjectCalls)
+	require.Empty(t, store.deletedKeys)
+}
+
+func TestGetByNameWithCertFallsBackToCertStore(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo := domainsTestWithStore(t, newLegacyVaultStore())
+
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").Return(newLegacyVaultRow(), nil)
+
+	domain, err := useCase.GetByNameWithCert(context.Background(), "example-domain", "tenant-id-456")
+
+	require.NoError(t, err)
+	require.Equal(t, "vault-cert", domain.ProvisioningCert)
+	require.Equal(t, "vault-plain-password", domain.ProvisioningCertPassword)
+}
+
+func TestGetByNameWithCertPrefersCertInDB(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo := domainsTestWithStore(t, newLegacyVaultStore())
+
+	repo.EXPECT().GetByName(context.Background(), "example-domain", "tenant-id-456").Return(newCertInDBEntity(), nil)
+
+	domain, err := useCase.GetByNameWithCert(context.Background(), "example-domain", "tenant-id-456")
+
+	require.NoError(t, err)
+	require.Equal(t, generateTestPFX(), domain.ProvisioningCert)
+	require.Equal(t, "encrypted", domain.ProvisioningCertPassword)
+}
+
+func TestDeleteWithCertStoreRemovesLegacyEntry(t *testing.T) {
+	t.Parallel()
+
+	store := newLegacyVaultStore()
+	useCase, repo := domainsTestWithStore(t, store)
+
+	repo.EXPECT().Delete(context.Background(), "example-domain", "tenant-id-456").Return(true, nil)
+
+	err := useCase.Delete(context.Background(), "example-domain", "tenant-id-456")
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"certs/domains/tenant-id-456/example-domain"}, store.deletedKeys)
 }
 
 func generateTestPFX() string {

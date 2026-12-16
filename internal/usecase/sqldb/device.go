@@ -792,6 +792,10 @@ func (r *DeviceRepo) Restore(_ context.Context, d *entity.Device) (bool, error) 
 	sqlQuery, args, err := r.recordUpdate(d).
 		Set("isdeleted", false).
 		Set("deleteddate", "").
+		// What RPS stored for the device belongs to the activation the delete ended.
+		Set("pendingpassword", nil).
+		Set("pendingmebxpassword", nil).
+		Set("tlsissuedcert", nil).
 		Set("id", squirrel.Expr("CASE WHEN id = '' THEN ? ELSE id END", d.ID)).
 		Set("createddate", squirrel.Expr("CASE WHEN createddate = '' THEN ? ELSE createddate END", d.CreatedDate)).
 		Where(deletedWhere).
@@ -825,6 +829,9 @@ func (r *DeviceRepo) SoftDelete(_ context.Context, guid, tenantID string) (bool,
 		Set("password", "").
 		Set("mpspassword", nil).
 		Set("mebxpassword", nil).
+		Set("pendingpassword", nil).
+		Set("pendingmebxpassword", nil).
+		Set("tlsissuedcert", nil).
 		Where("guid = ? AND tenantid = ?", guid, tenantID).
 		Where(liveWhere).
 		ToSql()
