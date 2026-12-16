@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -521,14 +520,10 @@ func TestSecretVersion(t *testing.T) {
 		version int
 	}{
 		{name: "JSON number", value: json.Number("3"), version: 3},
-		{name: "float", value: float64(3), version: 3},
 		{name: "zero", value: json.Number("0")},
-		{name: "negative", value: float64(-1)},
+		{name: "negative", value: json.Number("-1")},
 		{name: "fractional JSON number", value: json.Number("1.5")},
-		{name: "fractional float", value: 1.5},
 		{name: "JSON number overflow", value: json.Number("9223372036854775808")},
-		{name: "float overflow", value: math.MaxFloat64},
-		{name: "not a number", value: math.NaN()},
 		{name: "string", value: "3"},
 		{name: "missing", value: nil},
 	}

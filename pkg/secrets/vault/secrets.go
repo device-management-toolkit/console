@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"math/big"
 	"path"
-	"strconv"
 	"strings"
 	"time"
 
@@ -209,24 +207,12 @@ func secretVersion(secret *api.Secret, secretPath string) (int, error) {
 		return 0, fmt.Errorf("%w: missing metadata at %s", ErrUnexpectedDataFormat, secretPath)
 	}
 
-	var (
-		version int64
-		err     error
-	)
-
-	switch number := metadata["version"].(type) {
-	case json.Number:
-		version, err = number.Int64()
-	case float64:
-		if !(number > 0 && number < math.Ldexp(1, strconv.IntSize-1) && math.Trunc(number) == number) {
-			return 0, fmt.Errorf("%w: invalid version at %s", ErrUnexpectedDataFormat, secretPath)
-		}
-
-		version = int64(number)
-	default:
+	number, ok := metadata["version"].(json.Number)
+	if !ok {
 		return 0, fmt.Errorf("%w: invalid version at %s", ErrUnexpectedDataFormat, secretPath)
 	}
 
+	version, err := number.Int64()
 	if err != nil || version <= 0 || int64(int(version)) != version {
 		return 0, fmt.Errorf("%w: invalid version at %s", ErrUnexpectedDataFormat, secretPath)
 	}

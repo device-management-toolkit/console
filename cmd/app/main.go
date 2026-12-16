@@ -411,24 +411,14 @@ func isMissingSecret(err error) bool {
 	return errors.Is(err, security.ErrKeyNotFound) || errors.Is(err, secrets.ErrSecretNotFound) || errors.Is(err, secrets.ErrKeyNotFound)
 }
 
-// tryLocalStorage attempts to store/retrieve the encryption key from local keyring.
+// tryLocalStorage attempts to retrieve the encryption key from the local keyring.
 func tryLocalStorage(cfg *config.Config, localStorage security.Storager) bool {
-	var err error
+	key, err := localStorage.GetKeyValue("default-security-key")
+	if err == nil {
+		cfg.EncryptionKey = key
+		log.Println("Encryption key loaded from local keyring")
 
-	if cfg.EncryptionKey != "" {
-		err = localStorage.SetKeyValue("default-security-key", cfg.EncryptionKey)
-		if err == nil {
-			log.Println("Encryption key stored in local keyring")
-
-			return true
-		}
-	} else {
-		cfg.EncryptionKey, err = localStorage.GetKeyValue("default-security-key")
-		if err == nil {
-			log.Println("Encryption key loaded from local keyring")
-
-			return true
-		}
+		return true
 	}
 
 	// Check for unexpected errors
@@ -466,7 +456,12 @@ func syncKeyToRemote(key string, remoteStorage encryptionKeyStore) {
 }
 
 func getOrCreateRemoteKey(remoteStorage encryptionKeyStore, key string) (string, error) {
-	return remoteStorage.GetOrCreateKeyValue("default-security-key", key)
+	stored, err := remoteStorage.GetOrCreateKeyValue("default-security-key", key)
+	if err == nil {
+		log.Println("Encryption key retrieved or saved in secret store")
+	}
+
+	return stored, err
 }
 
 func saveEncryptionKey(key string, remoteStorage encryptionKeyStore, localStorage security.Storager) (savedKey, source string, err error) {

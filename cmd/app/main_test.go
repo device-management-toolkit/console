@@ -477,6 +477,35 @@ func TestHandleEncryptionKey_VaultWriteFailureWarnsAndContinues(t *testing.T) { 
 	assert.Contains(t, out.String(), "Failed to sync key to secret store")
 }
 
+func TestGetOrCreateRemoteKeyLogsSuccess(t *testing.T) { //nolint:paralleltest // rebinds the shared log output
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	var out bytes.Buffer
+
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+
+	store := &mockCredentialStore{}
+	stored, err := getOrCreateRemoteKey(store, key)
+	require.NoError(t, err)
+	assert.Equal(t, key, stored)
+	assert.Contains(t, out.String(), "Encryption key retrieved or saved in secret store")
+	assert.NotContains(t, out.String(), key)
+
+	out.Reset()
+	stored, err = getOrCreateRemoteKey(store, key)
+	require.NoError(t, err)
+	assert.Equal(t, key, stored)
+	assert.Contains(t, out.String(), "Encryption key retrieved or saved in secret store")
+	assert.NotContains(t, out.String(), key)
+
+	out.Reset()
+	store = &mockCredentialStore{errMap: map[string]error{"default-security-key:set": errors.New("sealed")}}
+	_, err = getOrCreateRemoteKey(store, key)
+	require.Error(t, err)
+	assert.Empty(t, out.String())
+}
+
 func TestRemoteEncryptionKeyRead(t *testing.T) {
 	t.Parallel()
 
@@ -632,10 +661,12 @@ func TestEncryptionKeyStoreRequiresAtomicInitialization(t *testing.T) {
 func TestHandleEncryptionKey_RemoteReadFailureDoesNotWrite(t *testing.T) {
 	t.Parallel()
 
-	store := &mockCredentialStore{errMap: map[string]error{"default-security-key": errors.New("read failed")}}
-	cfg := &config.Config{App: config.App{EncryptionKey: "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"}}
+	readErr := errors.New("read failed")
+	store := &mockCredentialStore{errMap: map[string]error{"default-security-key": readErr}}
+	cfg := &config.Config{}
 
-	require.NoError(t, handleEncryptionKey(cfg, store))
+	require.ErrorIs(t, handleEncryptionKey(cfg, store), readErr)
+	assert.Empty(t, cfg.EncryptionKey)
 	assert.Empty(t, store.values)
 }
 
