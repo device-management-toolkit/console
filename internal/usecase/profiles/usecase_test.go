@@ -725,6 +725,63 @@ func TestInsert(t *testing.T) {
 	}
 }
 
+// A static wired profile can be created with wireless config links.
+func TestInsertKeepsWifiLinksOnStaticProfile(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo, wifiRepo, profileWifi := profilesTest(t)
+
+	profile := &entity.Profile{
+		ProfileName:            "new-profile",
+		TenantID:               "tenant-id-789",
+		Version:                "1.0.0",
+		DHCPEnabled:            false,
+		AMTPassword:            "encrypted",
+		MEBXPassword:           "encrypted",
+		GenerateRandomPassword: true,
+		Activation:             dto.ActivationCCM,
+	}
+
+	profileDTO := &dto.Profile{
+		ProfileName:            "new-profile",
+		TenantID:               "tenant-id-789",
+		Version:                "1.0.0",
+		Tags:                   []string{""},
+		DHCPEnabled:            false,
+		GenerateRandomPassword: true,
+		Activation:             dto.ActivationCCM,
+		WiFiConfigs: []dto.ProfileWiFiConfigs{
+			{WirelessProfileName: "wireless-profile-1", Priority: 1},
+		},
+	}
+
+	stored := dto.ProfileWiFiConfigs{
+		WirelessProfileName: "wireless-profile-1",
+		ProfileName:         "new-profile",
+		Priority:            1,
+		TenantID:            "tenant-id-789",
+	}
+
+	wifiRepo.EXPECT().
+		CheckProfileExists(context.Background(), "wireless-profile-1", "tenant-id-789").
+		Return(true, nil)
+	repo.EXPECT().
+		Insert(context.Background(), profile).
+		Return("unique-profile-id", nil)
+	profileWifi.EXPECT().
+		Insert(context.Background(), &stored).
+		Return(nil)
+	repo.EXPECT().
+		GetByName(context.Background(), "new-profile", "tenant-id-789").
+		Return(profile, nil)
+
+	result, err := useCase.Insert(context.Background(), profileDTO)
+
+	require.NoError(t, err)
+	require.False(t, result.DHCPEnabled)
+	require.Equal(t, []dto.ProfileWiFiConfigs{stored}, result.WiFiConfigs)
+}
+
 func TestInsertValidationFails(t *testing.T) {
 	t.Parallel()
 
