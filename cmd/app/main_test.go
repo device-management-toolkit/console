@@ -6,7 +6,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"log"
 	"net"
 	"os"
@@ -46,6 +45,7 @@ func TestLogSetupURL(t *testing.T) {
 
 		logWriterIsTerminal = originalIsTerminal
 	})
+
 	t.Setenv("NO_COLOR", "1")
 
 	// Interactive terminal: the URL and token are printed in every build, so a
@@ -493,6 +493,7 @@ func TestGetOrCreateRemoteKeyLogsSuccess(t *testing.T) { //nolint:paralleltest /
 	assert.NotContains(t, out.String(), key)
 
 	out.Reset()
+
 	stored, err = getOrCreateRemoteKey(store, key)
 	require.NoError(t, err)
 	assert.Equal(t, key, stored)
@@ -500,6 +501,7 @@ func TestGetOrCreateRemoteKeyLogsSuccess(t *testing.T) { //nolint:paralleltest /
 	assert.NotContains(t, out.String(), key)
 
 	out.Reset()
+
 	store = &mockCredentialStore{errMap: map[string]error{"default-security-key:set": errors.New("sealed")}}
 	_, err = getOrCreateRemoteKey(store, key)
 	require.Error(t, err)
@@ -609,41 +611,6 @@ func TestHandleSecretsConfig(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, client)
 			assert.Implements(t, (*encryptionKeyStore)(nil), client)
-		})
-	}
-}
-
-func TestValidateEncryptionKeySecretStore(t *testing.T) {
-	t.Parallel()
-
-	storeErr := errors.New("secret store setup failed")
-	tests := []struct {
-		name      string
-		cfg       *config.Config
-		err       error
-		wantError bool
-	}{
-		{name: "missing address and token", cfg: &config.Config{}, err: ErrSecretStoreAddressNotConfigured},
-		{name: "missing address", cfg: &config.Config{Secrets: config.Secrets{Token: "token"}}, err: ErrSecretStoreAddressNotConfigured},
-		{name: "missing token", cfg: &config.Config{Secrets: config.Secrets{Address: "https://vault"}}, err: ErrSecretStoreTokenNotConfigured},
-		{name: "wrapped missing token", cfg: &config.Config{}, err: fmt.Errorf("vault: %w", ErrSecretStoreTokenNotConfigured)},
-		{name: "unexpected error", cfg: &config.Config{}, err: storeErr, wantError: true},
-		{name: "configured store error", cfg: &config.Config{Secrets: config.Secrets{Address: "https://vault", Token: "token"}}, err: storeErr, wantError: true},
-		{name: "explicit key", cfg: &config.Config{App: config.App{EncryptionKey: "key"}, Secrets: config.Secrets{Address: "https://vault"}}, err: storeErr},
-		{name: "no error", cfg: &config.Config{Secrets: config.Secrets{Address: "https://vault"}}},
-	}
-
-	for _, tt := range tests {
-		tt := tt
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := validateEncryptionKeySecretStore(tt.cfg, tt.err)
-			if tt.wantError {
-				require.ErrorIs(t, err, storeErr)
-			} else {
-				require.NoError(t, err)
-			}
 		})
 	}
 }

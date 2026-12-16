@@ -85,10 +85,6 @@ func main() {
 
 	// Initialize certificate store (Vault) for MPS and domain certificates
 	secretsClient, secretsErr := handleSecretsConfig(cfg)
-	if err = validateEncryptionKeySecretStore(cfg, secretsErr); err != nil {
-		log.Fatalf("Encryption key setup failed: %v", err)
-	}
-
 	if secretsErr == nil {
 		app.CertStore = secretsClient
 	}
@@ -279,19 +275,6 @@ func handleSecretsConfig(cfg *config.Config) (encryptionKeyStore, error) {
 	return secretsClient, nil
 }
 
-func validateEncryptionKeySecretStore(cfg *config.Config, err error) error {
-	if err == nil || cfg.EncryptionKey != "" {
-		return nil
-	}
-
-	// Address/token missing means Vault is not in use; fall back to the local keyring.
-	if errors.Is(err, ErrSecretStoreAddressNotConfigured) || errors.Is(err, ErrSecretStoreTokenNotConfigured) {
-		return nil
-	}
-
-	return fmt.Errorf("configure encryption key secret store: %w", err)
-}
-
 func handleEncryptionKey(cfg *config.Config, remoteStorage encryptionKeyStore) error {
 	// If encryption key is already provided via config/env, use it and sync it to Vault
 	if cfg.EncryptionKey != "" {
@@ -416,6 +399,7 @@ func tryLocalStorage(cfg *config.Config, localStorage security.Storager) bool {
 	key, err := localStorage.GetKeyValue("default-security-key")
 	if err == nil {
 		cfg.EncryptionKey = key
+
 		log.Println("Encryption key loaded from local keyring")
 
 		return true

@@ -21,17 +21,6 @@ import (
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
 
-func TestMain(m *testing.M) {
-	defaultTransport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		panic("http.DefaultTransport is not an *http.Transport")
-	}
-
-	httpClient.Transport = defaultTransport.Clone()
-
-	os.Exit(m.Run())
-}
-
 // newFailingServer returns an httptest.Server that always responds with 500 and
 // registers t.Cleanup to close it.
 func newFailingServer(t *testing.T) *httptest.Server {
