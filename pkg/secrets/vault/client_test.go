@@ -109,3 +109,41 @@ func TestWithPath_EmptyString(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, DefaultSecretPath, client.path)
 }
+
+func TestCheckConnection(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reachable vault with a valid token", func(t *testing.T) {
+		t.Parallel()
+
+		client := newTestVaultClient(t, func(method, path string, _ []byte) (int, string) {
+			if method == "GET" && path == "/v1/auth/token/lookup-self" {
+				return 200, `{"data":{"id":"test-token"}}`
+			}
+
+			return 404, `{"errors":[]}`
+		})
+
+		assert.NoError(t, client.CheckConnection())
+	})
+
+	t.Run("token rejected", func(t *testing.T) {
+		t.Parallel()
+
+		client := newTestVaultClient(t, func(_, _ string, _ []byte) (int, string) {
+			return 403, `{"errors":["permission denied"]}`
+		})
+
+		assert.Error(t, client.CheckConnection())
+	})
+
+	t.Run("sealed vault", func(t *testing.T) {
+		t.Parallel()
+
+		client := newTestVaultClient(t, func(_, _ string, _ []byte) (int, string) {
+			return 503, `{"errors":["Vault is sealed"]}`
+		})
+
+		assert.Error(t, client.CheckConnection())
+	})
+}

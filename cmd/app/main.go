@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
 
@@ -29,6 +30,12 @@ var (
 	ErrSecretStoreAddressNotConfigured = errors.New("secret store address not configured")
 	ErrSecretStoreTokenNotConfigured   = errors.New("secret store token not configured")
 	ErrPasswordLengthTooShort          = errors.New("requested password length is below the minimum")
+)
+
+// Startup wait for a configured secret store, which can still be starting in a container deployment.
+var (
+	secretStoreConnectAttempts = 10
+	secretStoreRetryDelay      = 3 * time.Second
 )
 
 // adminPasswordLength is the length of generated admin passwords.
@@ -81,6 +88,9 @@ func main() {
 	secretsClient, secretsErr := handleSecretsConfig(cfg)
 	if secretsErr == nil {
 		app.CertStore = secretsClient
+	} else if cfg.Address != "" {
+		// A configured secret store that cannot be used must not silently turn into database-only storage.
+		log.Fatalf("Secret store is configured (SECRETS_ADDR) but cannot be used: %s", secretsErr)
 	}
 
 	if err = setupCIRACertificates(cfg, secretsClient); err != nil {
@@ -261,9 +271,32 @@ func handleSecretsConfig(cfg *config.Config) (security.Storager, error) {
 		return nil, err
 	}
 
+	if err := waitForSecretStore(secretsClient.CheckConnection, secretStoreConnectAttempts, secretStoreRetryDelay); err != nil {
+		log.Printf("Failed to connect to secret store: %v", err)
+
+		return nil, err
+	}
+
 	log.Printf("Connected to secret store at: %s", cfg.Address)
 
 	return secretsClient, nil
+}
+
+// waitForSecretStore retries check until it succeeds or the attempts run out.
+func waitForSecretStore(check func() error, attempts int, delay time.Duration) error {
+	var err error
+
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if err = check(); err == nil {
+			return nil
+		}
+
+		if attempt < attempts {
+			time.Sleep(delay)
+		}
+	}
+
+	return fmt.Errorf("secret store not reachable after %d attempts: %w", attempts, err)
 }
 
 func handleEncryptionKey(cfg *config.Config, remoteStorage security.Storager) {

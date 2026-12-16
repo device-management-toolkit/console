@@ -84,3 +84,10 @@ func NewClient(cfg *config.Secrets, opts ...Option) (*Client, error) {
 
 	return c, nil
 }
+
+// CheckConnection verifies that the Vault server is reachable, unsealed, and accepts the configured token.
+func (c *Client) CheckConnection() error {
+	_, err := c.client.Auth().Token().LookupSelf()
+
+	return err
+}
