@@ -533,6 +533,7 @@ func TestDeviceRepo_Get_OrderByHostname(t *testing.T) {
 
 	command, found := commands.byName("aggregate")
 	require.True(t, found)
+
 	pipeline, err := command.Lookup("pipeline").Array().Values()
 	require.NoError(t, err)
 	require.NotEmpty(t, pipeline)
