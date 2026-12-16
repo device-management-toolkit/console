@@ -16,6 +16,13 @@ type DeviceStatResponse struct {
 	ActivatedCount    int `json:"activatedCount"`
 	DiscoveredCount   int `json:"discoveredCount"`
 }
+
+type RedirectStatus struct {
+	IsSOLConnected  bool `json:"isSOLConnected"`
+	IsIDERConnected bool `json:"isIDERConnected"`
+	IsKVMConnected  bool `json:"isKVMConnected"`
+}
+
 type Device struct {
 	ConnectionStatus bool        `json:"connectionStatus"`
 	MPSInstance      string      `json:"mpsInstance"`

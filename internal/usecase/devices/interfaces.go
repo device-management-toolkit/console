@@ -112,6 +112,7 @@ type (
 		GetAuditLog(ctx context.Context, startIndex int, guid, tenantID string) (dto.AuditLog, error)
 		GetEventLog(ctx context.Context, startIndex, maxReadRecords int, guid, tenantID string) (dto.EventLogs, error)
 		Redirect(ctx context.Context, conn *websocket.Conn, guid, mode string) error
+		GetRedirectStatus(guid, tenantID string) RedirectStatus
 		GetNetworkSettings(c context.Context, guid, tenantID string) (dto.NetworkSettings, error)
 		GetWiredNetworkSettings(c context.Context, guid, tenantID string) (dto.WiredNetworkInfo, error)
 		PatchWiredNetworkSettings(c context.Context, guid, tenantID string, req dto.WiredNetworkConfigRequest) error

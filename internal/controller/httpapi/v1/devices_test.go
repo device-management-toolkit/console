@@ -121,6 +121,17 @@ func TestDevicesRoutes(t *testing.T) {
 
 	tests := []deviceTest{
 		{
+			name:     "redirection status with tenant",
+			method:   http.MethodGet,
+			url:      "/api/v1/devices/redirectstatus/device-guid",
+			tenantID: "tenant-a",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().GetRedirectStatus("device-guid", "tenant-a").Return(devices.RedirectStatus{IsIDERConnected: true, IsKVMConnected: true})
+			},
+			response:     devices.RedirectStatus{IsIDERConnected: true, IsKVMConnected: true},
+			expectedCode: http.StatusOK,
+		},
+		{
 			name:   "get all devices",
 			method: http.MethodGet,
 			url:    "/api/v1/devices",

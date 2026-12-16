@@ -20,6 +20,91 @@ import (
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
 
+func TestGetRedirectStatus(t *testing.T) {
+	t.Parallel()
+
+	active := context.Background()
+	canceled, cancel := context.WithCancel(active)
+	cancel()
+
+	uc := &UseCase{redirConnections: map[string]*DeviceConnection{
+		"device-sol":  {Device: entity.Device{GUID: "device", TenantID: "tenant"}, Mode: "sol", connected: true, ctx: active},
+		"device-ider": {Device: entity.Device{GUID: "device", TenantID: "tenant"}, Mode: "ider", connected: true, ctx: active},
+		"device-kvm":  {Device: entity.Device{GUID: "device", TenantID: "tenant"}, Mode: "kvm", connected: true, ctx: canceled},
+		"other-kvm":   {Device: entity.Device{GUID: "other"}, Mode: "kvm", connected: true, ctx: active},
+		"pending-kvm": {Device: entity.Device{GUID: "pending"}, Mode: "kvm", ctx: active},
+	}}
+
+	require.Equal(t, RedirectStatus{IsSOLConnected: true, IsIDERConnected: true}, uc.GetRedirectStatus("DEVICE", "tenant"))
+	require.Equal(t, RedirectStatus{}, uc.GetRedirectStatus("device", "other-tenant"))
+	require.Equal(t, RedirectStatus{IsKVMConnected: true}, uc.GetRedirectStatus("other", ""))
+	require.Equal(t, RedirectStatus{}, uc.GetRedirectStatus("pending", ""))
+	require.Equal(t, RedirectStatus{}, uc.GetRedirectStatus("missing", ""))
+}
+
+func TestGetRedirectStatusModeVariants(t *testing.T) {
+	t.Parallel()
+
+	active := context.Background()
+	uc := &UseCase{redirConnections: map[string]*DeviceConnection{
+		"device-sol":     {Device: entity.Device{GUID: "device", TenantID: "tenant"}, Mode: "SoL", connected: true, ctx: active},
+		"device-ider":    {Device: entity.Device{GUID: "device", TenantID: "tenant"}, Mode: "IDER", connected: true, ctx: active},
+		"device-kvm":     {Device: entity.Device{GUID: "device", TenantID: "tenant"}, Mode: "KvM", connected: true, ctx: active},
+		"device-unknown": {Device: entity.Device{GUID: "device", TenantID: "tenant"}, Mode: "unknown", connected: true, ctx: active},
+		"other-unknown":  {Device: entity.Device{GUID: "other", TenantID: "tenant"}, Mode: "unknown", connected: true, ctx: active},
+	}}
+
+	require.Equal(t, RedirectStatus{IsSOLConnected: true, IsIDERConnected: true, IsKVMConnected: true}, uc.GetRedirectStatus("device", "tenant"))
+	require.Equal(t, RedirectStatus{}, uc.GetRedirectStatus("other", "tenant"))
+}
+
+func TestMonitorConnectionHealthPreservesReplacement(t *testing.T) {
+	t.Parallel()
+
+	for _, replaceConnection := range []bool{false, true} {
+		replaceConnection := replaceConnection
+		t.Run(map[bool]string{false: "removes inactive connection", true: "preserves replacement"}[replaceConnection], func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+
+			ticker := time.NewTicker(time.Millisecond)
+			t.Cleanup(ticker.Stop)
+
+			connection := &DeviceConnection{ctx: ctx, cancel: cancel, healthTicker: ticker}
+
+			current := connection
+			if replaceConnection {
+				current = &DeviceConnection{}
+			}
+
+			uc := &UseCase{redirConnections: map[string]*DeviceConnection{"device-kvm": current}}
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+
+				uc.MonitorConnectionHealth(connection, "device-kvm")
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("inactive connection was not closed")
+			}
+
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+
+			if replaceConnection {
+				require.Same(t, current, uc.redirConnections["device-kvm"])
+			} else {
+				require.NotContains(t, uc.redirConnections, "device-kvm")
+			}
+		})
+	}
+}
+
 func TestProcessBrowserData(t *testing.T) {
 	t.Parallel()
 

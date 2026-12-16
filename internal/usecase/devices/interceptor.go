@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/client"
 
 	"github.com/device-management-toolkit/console/internal/entity"
+	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 )
 
 const (
@@ -34,12 +36,19 @@ const (
 	SlowWriteThreshold         = 50               // Milliseconds threshold for slow write operations
 )
 
+const (
+	RedirectModeSOL  = "sol"
+	RedirectModeIDER = "ider"
+	RedirectModeKVM  = "kvm"
+)
+
 type DeviceConnection struct {
 	Conn          WebSocketConn
 	wsmanMessages wsman.Messages
 	Device        entity.Device
 	Direct        bool
 	Mode          string
+	connected     bool
 	Challenge     client.AuthChallenge
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -83,16 +92,49 @@ func (uc *UseCase) Redirect(c context.Context, conn *websocket.Conn, guid, mode 
 		deviceConnection.cancel()
 
 		uc.redirMutex.Lock()
-		delete(uc.redirConnections, key)
+		if uc.redirConnections[key] == deviceConnection {
+			delete(uc.redirConnections, key)
+		}
 		uc.redirMutex.Unlock()
 
 		return err
 	}
 
+	uc.redirMutex.Lock()
+	deviceConnection.connected = true
+	uc.redirMutex.Unlock()
+
 	uc.updateConnectionActivity(deviceConnection)
 	uc.startConnectionGoroutines(c, deviceConnection, key)
 
 	return nil
+}
+
+type RedirectStatus = dto.RedirectStatus
+
+// GetRedirectStatus reports sessions on this Console instance only.
+func (uc *UseCase) GetRedirectStatus(guid, tenantID string) RedirectStatus {
+	uc.redirMutex.RLock()
+	defer uc.redirMutex.RUnlock()
+
+	var status RedirectStatus
+
+	for _, connection := range uc.redirConnections {
+		if !connection.connected || connection.ctx.Err() != nil || connection.Device.TenantID != tenantID || !strings.EqualFold(connection.Device.GUID, guid) {
+			continue
+		}
+
+		switch strings.ToLower(connection.Mode) {
+		case RedirectModeSOL:
+			status.IsSOLConnected = true
+		case RedirectModeIDER:
+			status.IsIDERConnected = true
+		case RedirectModeKVM:
+			status.IsKVMConnected = true
+		}
+	}
+
+	return status
 }
 
 func (uc *UseCase) getOrCreateConnection(c context.Context, conn *websocket.Conn, key string, device *entity.Device) (*DeviceConnection, error) {
@@ -112,7 +154,9 @@ func (uc *UseCase) getOrCreateConnection(c context.Context, conn *websocket.Conn
 			uc.redirection.RedirectClose(c, existingConn)
 
 			uc.redirMutex.Lock()
-			delete(uc.redirConnections, key)
+			if uc.redirConnections[key] == existingConn {
+				delete(uc.redirConnections, key)
+			}
 			uc.redirMutex.Unlock()
 		} else {
 			existingConn.Conn = conn // Update websocket connection
@@ -206,7 +250,9 @@ func (uc *UseCase) startConnectionGoroutines(c context.Context, deviceConnection
 		uc.redirection.RedirectClose(c, deviceConnection)
 
 		uc.redirMutex.Lock()
-		delete(uc.redirConnections, key)
+		if uc.redirConnections[key] == deviceConnection {
+			delete(uc.redirConnections, key)
+		}
 		uc.redirMutex.Unlock()
 	}()
 }
@@ -400,7 +446,9 @@ func (uc *UseCase) MonitorConnectionHealth(deviceConnection *DeviceConnection, k
 				deviceConnection.cancel()
 
 				uc.redirMutex.Lock()
-				delete(uc.redirConnections, key)
+				if uc.redirConnections[key] == deviceConnection {
+					delete(uc.redirConnections, key)
+				}
 				uc.redirMutex.Unlock()
 
 				return
