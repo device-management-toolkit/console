@@ -171,6 +171,16 @@ func (f *FuegoAdapter) registerDeviceCertificateRoutes() {
 	)
 }
 
+// DeviceExistsResponse is the 409 body of Create Device. error and message
+// keep the shape of every other error; guid and discovered name the record
+// the device already has.
+type DeviceExistsResponse struct {
+	Error      string `json:"error" example:"This device is already added."`
+	Message    string `json:"message" example:"This device is already added."`
+	GUID       string `json:"guid" example:"123e4567-e89b-12d3-a456-426614174000"`
+	Discovered bool   `json:"discovered" example:"false"`
+}
+
 func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 	fuego.Post(
 		f.server, "/api/v1/devices", f.createDevice,
@@ -182,8 +192,15 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 			"(CIRA when mpsusername is set, otherwise Direct). A discovered device without mpsusername has none "+
 			"until it is managed. productType is optional client-supplied metadata. "+
 			"When guid is omitted, Console connects to the device with the supplied hostname and AMT credentials, "+
-			"reads the AMT UUID, and uses it as the guid; the request fails with 400 if the device cannot be reached."),
+			"reads the AMT UUID, and uses it as the guid; the request fails with 400 if the device cannot be reached. "+
+			"With allowUnresolved=true a failed lookup saves the device under a placeholder guid and sets "+
+			"deviceInfo.guidUnresolved. A CIRA device (mpsusername set, or connectionType CIRA) is not saved that way: "+
+			"it signs in with its AMT UUID, so the request fails with 400 and asks for the guid. "+
+			"When the guid already has a record the request fails with 409; the response names that record's guid and "+
+			"says whether it is still a discovered device."),
+		fuego.OptionQueryBool("allowUnresolved", "Save the device under a placeholder guid when the AMT UUID lookup fails"),
 		fuego.OptionDefaultStatusCode(http.StatusCreated),
+		fuego.OptionAddResponse(http.StatusConflict, "The device already has a record", fuego.Response{Type: DeviceExistsResponse{}}),
 		protectedRouteOptions(),
 	)
 

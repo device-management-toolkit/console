@@ -3,8 +3,10 @@ package v1
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -265,6 +267,9 @@ func (dr *deviceRoutes) insert(c *gin.Context) {
 	}
 
 	device.TenantID = middleware.TenantID(c)
+	// Opt-in: save under a placeholder guid when the AMT UUID lookup fails.
+	// Anything strconv does not read as true, a missing value included, is false.
+	device.AllowUnresolved, _ = strconv.ParseBool(c.Query("allowUnresolved"))
 
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -289,6 +294,22 @@ func (dr *deviceRoutes) insert(c *gin.Context) {
 	newDevice, err := dr.t.Insert(c.Request.Context(), &device)
 	if err != nil {
 		dr.l.Error(err, "http - devices - v1 - insert")
+
+		// Name the existing record so the UI can offer to move a Discovered
+		// device to Managed. error and message keep their usual shape.
+		var exists devices.ExistsError
+		if errors.As(err, &exists) {
+			msg := exists.FriendlyMessage()
+			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+				"error":      msg,
+				"message":    msg,
+				"guid":       exists.GUID,
+				"discovered": exists.Discovered,
+			})
+
+			return
+		}
+
 		ErrorResponse(c, err)
 
 		return
