@@ -395,7 +395,7 @@ func TestKeyInitializationRetryCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	assert.ErrorIs(t, waitForKeyInitializationRetry(ctx), context.Canceled)
+	assert.ErrorIs(t, waitForSecretWriteRetry(ctx), context.Canceled)
 }
 
 func TestGetOrCreateKeyValueRetryCanceled(t *testing.T) {
@@ -733,16 +733,22 @@ func TestSetKeyValue_FieldBasedSuccessAndMerge(t *testing.T) {
 		case http.MethodGet:
 			assert.Equal(t, "/v1/secret/data/console/keys", reqPath)
 
-			return http.StatusOK, `{"data":{"data":{"existing":"keep"}}}`
+			return http.StatusOK, `{"data":{"data":{"existing":"keep"},"metadata":{"version":3}}}`
 		case http.MethodPut:
 			assert.Equal(t, "/v1/secret/data/console/keys", reqPath)
 
-			var payload map[string]map[string]string
+			var payload struct {
+				Data    map[string]string `json:"data"`
+				Options struct {
+					CAS int `json:"cas"`
+				} `json:"options"`
+			}
 
 			err := json.Unmarshal(body, &payload)
 			assert.NoError(t, err)
-			assert.Equal(t, "keep", payload["data"]["existing"])
-			assert.Equal(t, "new-value", payload["data"]["new-key"])
+			assert.Equal(t, "keep", payload.Data["existing"])
+			assert.Equal(t, "new-value", payload.Data["new-key"])
+			assert.Equal(t, 3, payload.Options.CAS)
 
 			return http.StatusOK, `{"data":{}}`
 		default:
@@ -797,10 +803,16 @@ func TestSetKeyValue_FieldBasedSecretNotFoundCreatesSecret(t *testing.T) {
 		case http.MethodPut:
 			writes.Add(1)
 
-			var payload map[string]map[string]string
+			var payload struct {
+				Data    map[string]string `json:"data"`
+				Options struct {
+					CAS int `json:"cas"`
+				} `json:"options"`
+			}
 
 			assert.NoError(t, json.Unmarshal(body, &payload))
-			assert.Equal(t, map[string]string{"new-key": "new-value"}, payload["data"])
+			assert.Equal(t, map[string]string{"new-key": "new-value"}, payload.Data)
+			assert.Equal(t, 0, payload.Options.CAS)
 
 			return http.StatusOK, `{"data":{}}`
 		default:
@@ -811,6 +823,119 @@ func TestSetKeyValue_FieldBasedSecretNotFoundCreatesSecret(t *testing.T) {
 	err := client.SetKeyValue("new-key", "new-value")
 	assert.NoError(t, err)
 	assert.EqualValues(t, 1, writes.Load())
+}
+
+func TestFieldKeyValueConflictPreservesEncryptionKey(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		remove bool
+	}{
+		{name: "set field"},
+		{name: "delete field", remove: true},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var mutex sync.Mutex
+
+			version := 1
+			writes := 0
+			stored := map[string]string{"other": "keep", "target": "old"}
+
+			client := newTestVaultClient(t, func(method, _ string, body []byte) (int, string) {
+				mutex.Lock()
+				defer mutex.Unlock()
+
+				if method == http.MethodGet {
+					response, err := json.Marshal(map[string]interface{}{"data": map[string]interface{}{
+						"data": stored, "metadata": map[string]int{"version": version},
+					}})
+					assert.NoError(t, err)
+
+					return http.StatusOK, string(response)
+				}
+
+				var payload struct {
+					Data    map[string]string `json:"data"`
+					Options struct {
+						CAS int `json:"cas"`
+					} `json:"options"`
+				}
+
+				assert.Equal(t, http.MethodPut, method)
+				assert.NoError(t, json.Unmarshal(body, &payload))
+
+				writes++
+				if writes == 1 {
+					assert.Equal(t, 1, payload.Options.CAS)
+
+					stored["default-security-key"] = "encryption-key"
+					version++
+
+					return http.StatusBadRequest, `{"errors":["check-and-set parameter did not match the current version"]}`
+				}
+
+				assert.Equal(t, version, payload.Options.CAS)
+				stored = payload.Data
+				version++
+
+				return http.StatusOK, `{"data":{}}`
+			})
+
+			var err error
+			if tt.remove {
+				err = client.DeleteKeyValue("target")
+			} else {
+				err = client.SetKeyValue("target", "new")
+			}
+
+			assert.NoError(t, err)
+
+			mutex.Lock()
+			defer mutex.Unlock()
+
+			assert.Equal(t, 2, writes)
+			assert.Equal(t, "encryption-key", stored["default-security-key"])
+			assert.Equal(t, "keep", stored["other"])
+
+			assertFieldKeyValueResult(t, stored, tt.remove)
+		})
+	}
+}
+
+func assertFieldKeyValueResult(t *testing.T, stored map[string]string, remove bool) {
+	t.Helper()
+
+	if remove {
+		assert.NotContains(t, stored, "target")
+	} else {
+		assert.Equal(t, "new", stored["target"])
+	}
+}
+
+func TestFieldKeyValueConflictRetryLimit(t *testing.T) {
+	t.Parallel()
+
+	var writes atomic.Int32
+
+	client := newTestVaultClient(t, func(method, _ string, _ []byte) (int, string) {
+		if method == http.MethodGet {
+			return http.StatusOK, `{"data":{"data":{"target":"old"},"metadata":{"version":1}}}`
+		}
+
+		writes.Add(1)
+
+		return http.StatusBadRequest, `{"errors":["check-and-set parameter did not match the current version"]}`
+	})
+
+	err := client.SetKeyValue("target", "new")
+	assert.ErrorIs(t, err, ErrSecretUpdate)
+	assert.EqualValues(t, 5, writes.Load())
 }
 
 func TestDeleteKeyValue_PathBasedSuccess(t *testing.T) {
@@ -889,7 +1014,7 @@ func TestDeleteKeyValue_FieldBasedSuccess(t *testing.T) {
 	client := newTestVaultClient(t, func(method, _ string, body []byte) (int, string) {
 		switch method {
 		case http.MethodGet:
-			return http.StatusOK, `{"data":{"data":{"device-password":"secret","other":"keep"}}}`
+			return http.StatusOK, `{"data":{"data":{"device-password":"secret","other":"keep"},"metadata":{"version":3}}}`
 		case http.MethodPut:
 			assert.Contains(t, string(body), `"other":"keep"`)
 			assert.False(t, strings.Contains(string(body), "device-password"))
@@ -902,6 +1027,47 @@ func TestDeleteKeyValue_FieldBasedSuccess(t *testing.T) {
 
 	err := client.DeleteKeyValue("device-password")
 	assert.NoError(t, err)
+}
+
+func TestDeleteKeyValue_FieldBasedMissingFieldDoesNotWrite(t *testing.T) {
+	t.Parallel()
+
+	var writes atomic.Int32
+
+	client := newTestVaultClient(t, func(method, _ string, _ []byte) (int, string) {
+		if method == http.MethodPut {
+			writes.Add(1)
+		}
+
+		return http.StatusOK, `{"data":{"data":{"other":"keep"},"metadata":{"version":3}}}`
+	})
+
+	assert.NoError(t, client.DeleteKeyValue("device-password"))
+	assert.Zero(t, writes.Load())
+}
+
+func TestDeleteKeyValue_FieldBasedConcurrentDeleteDoesNotRewrite(t *testing.T) {
+	t.Parallel()
+
+	var reads, writes atomic.Int32
+
+	client := newTestVaultClient(t, func(method, _ string, _ []byte) (int, string) {
+		if method == http.MethodPut {
+			writes.Add(1)
+
+			return http.StatusBadRequest, `{"errors":["version conflict"]}`
+		}
+
+		if reads.Add(1) == 1 {
+			return http.StatusOK, `{"data":{"data":{"device-password":"secret"},"metadata":{"version":1}}}`
+		}
+
+		return http.StatusOK, `{"data":{"data":{"other":"keep"},"metadata":{"version":2}}}`
+	})
+
+	assert.NoError(t, client.DeleteKeyValue("device-password"))
+	assert.EqualValues(t, 2, reads.Load())
+	assert.EqualValues(t, 1, writes.Load())
 }
 
 func TestGetObject_Success(t *testing.T) {
