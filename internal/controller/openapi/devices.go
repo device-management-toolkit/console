@@ -192,15 +192,17 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 			"connectionType is CIRA or Direct; when omitted or empty it is derived from the MPS credentials "+
 			"(CIRA when mpsusername is set, otherwise Direct). A discovered device without mpsusername has none "+
 			"until it is managed. productType is optional client-supplied metadata. "+
-			"When guid is omitted, Console connects to the device with the supplied hostname and AMT credentials, "+
+			"When guid is omitted, the device is saved without being contacted, under a generated guid. "+
+			"With a hostname, username and password that guid is a placeholder: deviceInfo.guidUnresolved is set, "+
+			"and POST /api/v1/devices/resolve/{guid} reads the AMT UUID later. Without them it is not marked "+
+			"and cannot be resolved. "+
+			"With testConnection=true Console connects to the device with the supplied hostname and AMT credentials, "+
 			"reads the AMT UUID, and uses it as the guid; the request fails with 400 if the device cannot be reached. "+
-			"With allowUnresolved=true a failed lookup saves the device under a placeholder guid and sets "+
-			"deviceInfo.guidUnresolved; POST /api/v1/devices/resolve/{guid} retries the lookup later. "+
-			"A CIRA device (mpsusername set, or connectionType CIRA) is not saved that way: "+
-			"it signs in with its AMT UUID, so the request fails with 400 and asks for the guid. "+
+			"A CIRA device (mpsusername set, or connectionType CIRA) is never saved under a placeholder, because it "+
+			"signs in with its AMT UUID: without testConnection=true the request fails with 400 and asks for the guid. "+
 			"When the guid already has a record the request fails with 409; the response names that record's guid and "+
 			"says whether it is still a discovered device."),
-		fuego.OptionQueryBool("allowUnresolved", "Save the device under a placeholder guid when the AMT UUID lookup fails"),
+		fuego.OptionQueryBool("testConnection", "Read the AMT UUID from the device before saving it, and fail when it cannot be read"),
 		fuego.OptionDefaultStatusCode(http.StatusCreated),
 		fuego.OptionAddResponse(http.StatusConflict, "The device already has a record", fuego.Response{Type: DeviceExistsResponse{}}),
 		protectedRouteOptions(),
@@ -223,9 +225,9 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 		f.server, "/api/v1/devices/resolve/{guid}", f.resolveDeviceGUID,
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("Resolve Device GUID"),
-		fuego.OptionDescription("Retry the AMT UUID lookup for a device that was added under a placeholder guid "+
+		fuego.OptionDescription("Look up the AMT UUID of a device that was added under a placeholder guid "+
 			"(deviceInfo.guidUnresolved) and return the device as it stands afterwards. If its guid is not a "+
-			"placeholder, it is returned unchanged. If the AMT UUID still cannot be read, the request fails with 400 "+
+			"placeholder, it is returned unchanged. If the AMT UUID cannot be read, the request fails with 400 "+
 			"and a short reason, and nothing changes. If the AMT UUID is read, the "+
 			"record moves to that guid and keeps its id. If the AMT UUID belongs to a soft-deleted record, that record "+
 			"is restored with this record's details. If it belongs to a live record, the request fails with 409."),

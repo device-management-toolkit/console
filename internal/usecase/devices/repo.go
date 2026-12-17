@@ -518,39 +518,40 @@ func (uc *UseCase) restoreDeleted(ctx context.Context, d *entity.Device, insertE
 	return restored, nil
 }
 
-// assignGUID gives a device that was added without a guid its key. Normally
-// that is the AMT UUID read from the device. When the lookup fails and the
-// caller asked for it (d.AllowUnresolved), the device is saved under a
-// generated placeholder guid and marked guidUnresolved, so the lookup can be
-// retried later; otherwise the lookup error is returned and nothing is saved.
-// A CIRA device never gets a placeholder.
+// assignGUID keys a device added without a guid: a placeholder by default, the AMT UUID with d.TestConnection.
 func (uc *UseCase) assignGUID(ctx context.Context, d *dto.Device, stored *entity.Device) error {
+	if !d.TestConnection {
+		// A CIRA device signs in with its AMT UUID, so a placeholder could never connect.
+		if d.MPSUsername != "" || strings.EqualFold(strings.TrimSpace(d.ConnectionType), entity.ConnectionTypeCIRA) {
+			return ValidationError{}.Wrap("Insert", "resolveGUID",
+				"A CIRA device cannot be added without its guid. Add the device with its guid.")
+		}
+
+		return uc.assignPlaceholderGUID(d, stored)
+	}
+
 	if d.Hostname == "" || d.Username == "" || d.Password == "" {
 		return ValidationError{}.Wrap("Insert", "resolveGUID",
 			"guid was omitted, so hostname, username, and password are required to read the AMT UUID from the device")
 	}
 
 	resolved, err := uc.resolveGUID(ctx, d.Hostname, stored)
-	if err == nil {
-		stored.GUID = resolved
-
-		return nil
-	}
-
-	if !d.AllowUnresolved {
+	if err != nil {
 		return err
 	}
 
-	// A CIRA device signs in with its AMT UUID and cannot be probed by
-	// hostname, so a placeholder could never connect or be resolved.
-	if d.MPSUsername != "" || strings.EqualFold(strings.TrimSpace(d.ConnectionType), entity.ConnectionTypeCIRA) {
-		uc.log.Warn("CIRA device not added under a placeholder guid; AMT UUID lookup failed: " + err.Error())
+	stored.GUID = resolved
 
-		return ValidationError{}.Wrap("Insert", "resolveGUID",
-			"The AMT UUID could not be read, and a CIRA device cannot be added without it. Add the device with its guid.")
+	return nil
+}
+
+// assignPlaceholderGUID sets a generated guid, marked guidUnresolved when a later lookup is possible.
+func (uc *UseCase) assignPlaceholderGUID(d *dto.Device, stored *entity.Device) error {
+	stored.GUID = uuid.New().String()
+
+	if d.Hostname == "" || d.Username == "" || d.Password == "" {
+		return nil
 	}
-
-	uc.log.Warn("device added under a placeholder guid; AMT UUID lookup failed: " + err.Error())
 
 	info := dto.DeviceInfo{}
 	if d.DeviceInfo != nil {
@@ -565,7 +566,6 @@ func (uc *UseCase) assignGUID(ctx context.Context, d *dto.Device, stored *entity
 		return err
 	}
 
-	stored.GUID = uuid.New().String()
 	stored.DeviceInfo = deviceInfo
 
 	return nil
@@ -724,11 +724,11 @@ func isUnauthorized(err error) bool {
 	return strings.Contains(status, "post received: 401") || strings.Contains(status, "failed digest auth")
 }
 
-// ResolveGUID retries the AMT UUID lookup for a device that was added under a
+// ResolveGUID looks up the AMT UUID of a device that was added under a
 // placeholder guid (deviceInfo.guidUnresolved) and returns the device as it
 // stands afterwards:
 //   - not a placeholder: unchanged;
-//   - the AMT UUID still cannot be read: a validation error with the reason,
+//   - the AMT UUID cannot be read: a validation error with the reason,
 //     nothing changes;
 //   - AMT UUID read and unused: the record moves to that guid, same id;
 //   - AMT UUID belongs to a soft-deleted record: that record is restored with
