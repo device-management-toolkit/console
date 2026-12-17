@@ -209,6 +209,112 @@ func TestRedirectStatusLifecycle(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 }
 
+func TestRedirectLiveSessionReuse(t *testing.T) {
+	t.Parallel()
+
+	ctrl := gomock.NewController(t)
+	redirection := mocks.NewMockRedirection(ctrl)
+	repo := mocks.NewMockDeviceManagementRepository(ctrl)
+	wsmanClient := mocks.NewMockWSMAN(ctrl)
+	wsmanClient.EXPECT().Worker()
+
+	repo.EXPECT().GetByGUID(gomock.Any(), testGUID).Return(&entity.Device{
+		GUID:     testGUID,
+		TenantID: "tenant",
+		Username: "user",
+		Password: "pass",
+	}, nil).Times(2)
+	redirection.EXPECT().SetupWsmanClient(gomock.Any(), gomock.Any(), true, true).Return(wsman.Messages{}, nil).Times(1)
+
+	var connectCallsMu sync.Mutex
+
+	connectCalls := 0
+
+	redirection.EXPECT().RedirectConnect(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, *devices.DeviceConnection) error {
+		connectCallsMu.Lock()
+		defer connectCallsMu.Unlock()
+
+		connectCalls++
+		if connectCalls > 1 {
+			return ErrSecondConnectionFailed
+		}
+
+		return nil
+	}).AnyTimes()
+
+	redirection.EXPECT().RedirectListen(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ *devices.DeviceConnection) ([]byte, error) {
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}).AnyTimes()
+
+	var closedOnce sync.Once
+
+	closed := make(chan struct{})
+
+	redirection.EXPECT().RedirectClose(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, *devices.DeviceConnection) error {
+		closedOnce.Do(func() { close(closed) })
+
+		return nil
+	}).AnyTimes()
+
+	uc := devices.New(repo, wsmanClient, redirection, logger.New("test"), mocks.MockCrypto{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	redirected := make(chan error, 2)
+	serverDone := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		upgrader := websocket.Upgrader{}
+
+		conn, err := upgrader.Upgrade(writer, request, nil)
+		if err != nil {
+			redirected <- err
+
+			return
+		}
+
+		redirected <- uc.Redirect(ctx, conn, testGUID, devices.RedirectModeIDER)
+
+		<-serverDone
+	}))
+	defer server.Close()
+	defer close(serverDone)
+
+	first, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if response != nil && response.Body != nil {
+		defer response.Body.Close()
+	}
+
+	require.NoError(t, err)
+	require.NoError(t, <-redirected)
+	require.Equal(t, devices.RedirectStatus{IsIDERConnected: true}, uc.GetRedirectStatus(testGUID, "tenant"))
+
+	second, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if response != nil && response.Body != nil {
+		defer response.Body.Close()
+	}
+
+	require.NoError(t, err)
+	require.NoError(t, <-redirected)
+	require.Equal(t, devices.RedirectStatus{IsIDERConnected: true}, uc.GetRedirectStatus(testGUID, "tenant"))
+
+	connectCallsMu.Lock()
+	require.Equal(t, 1, connectCalls)
+	connectCallsMu.Unlock()
+
+	require.NoError(t, first.Close())
+	require.NoError(t, second.Close())
+
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("redirection did not close")
+	}
+}
+
 func TestRedirectSuccessfulFlow(t *testing.T) {
 	t.Parallel()
 

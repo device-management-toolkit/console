@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,89 @@ import (
 	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
+
+func TestGetOrCreateConnectionConcurrentReuse(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	current := &DeviceConnection{
+		Device:       entity.Device{GUID: "device", TenantID: "tenant"},
+		Mode:         RedirectModeKVM,
+		connected:    true,
+		ctx:          ctx,
+		cancel:       cancel,
+		lastActivity: time.Now(),
+	}
+	uc := &UseCase{redirConnections: map[string]*DeviceConnection{"device-kvm": current}}
+
+	const requestCount = 50
+
+	connections := make(chan *DeviceConnection, requestCount)
+	createdFlags := make(chan bool, requestCount)
+	errorsCh := make(chan error, requestCount)
+	start := make(chan struct{})
+
+	var wg sync.WaitGroup
+	for range requestCount {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			<-start
+
+			connection, created, err := uc.getOrCreateConnection(context.Background(), nil, "device-kvm", &entity.Device{GUID: "device", TenantID: "tenant"})
+			connections <- connection
+
+			createdFlags <- created
+
+			errorsCh <- err
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+	close(connections)
+	close(createdFlags)
+	close(errorsCh)
+
+	for created := range createdFlags {
+		require.False(t, created)
+	}
+
+	for err := range errorsCh {
+		require.NoError(t, err)
+	}
+
+	for connection := range connections {
+		require.Same(t, current, connection)
+	}
+
+	require.Len(t, uc.redirConnections, 1)
+	require.Same(t, current, uc.redirConnections["device-kvm"])
+}
+
+func TestReuseRedirectionRejectsCanceledReservation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	original := &spyWebSocketConn{}
+	connection := &DeviceConnection{
+		Conn: original, connected: true, ctx: ctx, cancel: cancel, lastActivity: time.Now(),
+	}
+	uc := &UseCase{redirConnections: map[string]*DeviceConnection{"device-kvm": connection}}
+
+	reservation := uc.reserveRedirectionLocked("device-kvm")
+	require.Same(t, connection, reservation.existing)
+	connection.stop()
+
+	require.False(t, uc.reuseRedirectionConnectionLocked("device-kvm", connection, &websocket.Conn{}))
+	require.Same(t, original, connection.Conn)
+	require.True(t, uc.reserveRedirectionLocked("device-kvm").expired)
+}
 
 func TestGetRedirectStatus(t *testing.T) {
 	t.Parallel()
@@ -37,6 +121,7 @@ func TestGetRedirectStatus(t *testing.T) {
 
 	require.Equal(t, RedirectStatus{IsSOLConnected: true, IsIDERConnected: true}, uc.GetRedirectStatus("DEVICE", "tenant"))
 	require.Equal(t, RedirectStatus{}, uc.GetRedirectStatus("device", "other-tenant"))
+	require.Equal(t, RedirectStatus{}, uc.GetRedirectStatus("other", "tenant"))
 	require.Equal(t, RedirectStatus{IsKVMConnected: true}, uc.GetRedirectStatus("other", ""))
 	require.Equal(t, RedirectStatus{}, uc.GetRedirectStatus("pending", ""))
 	require.Equal(t, RedirectStatus{}, uc.GetRedirectStatus("missing", ""))
@@ -103,6 +188,36 @@ func TestMonitorConnectionHealthPreservesReplacement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMonitorConnectionHealthKeepsQuietSession(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, 90*time.Second, InactivityTimeout)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	ticker := time.NewTicker(time.Millisecond)
+	t.Cleanup(ticker.Stop)
+	connection := &DeviceConnection{Mode: RedirectModeSOL, ctx: ctx, cancel: cancel, healthTicker: ticker, lastActivity: time.Now().Add(-time.Minute)}
+	uc := &UseCase{redirConnections: map[string]*DeviceConnection{"device-sol": connection}}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+
+		uc.MonitorConnectionHealth(connection, "device-sol")
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("quiet session was closed before the inactivity timeout")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	cancel()
+	<-done
 }
 
 func TestProcessBrowserData(t *testing.T) {
@@ -955,14 +1070,25 @@ func (s *spyRedirection) RedirectListen(_ context.Context, _ *DeviceConnection) 
 type spyWebSocketConn struct {
 	writeMessageCalled bool
 	writeMessageType   int
+	closeMessageCalled bool
+	closeMessageType   int
 	closeCalled        bool
 }
 
 func (s *spyWebSocketConn) WriteMessage(messageType int, _ []byte) error {
-	s.writeMessageCalled = true
-	s.writeMessageType = messageType
+	if messageType == websocket.CloseMessage {
+		s.closeMessageCalled = true
+		s.closeMessageType = messageType
+	} else {
+		s.writeMessageCalled = true
+		s.writeMessageType = messageType
+	}
 
 	return nil
+}
+
+func (s *spyWebSocketConn) WriteControl(messageType int, data []byte, _ time.Time) error {
+	return s.WriteMessage(messageType, data)
 }
 
 func (s *spyWebSocketConn) ReadMessage() (messageType int, p []byte, err error) {
@@ -973,6 +1099,545 @@ func (s *spyWebSocketConn) Close() error {
 	s.closeCalled = true
 
 	return nil
+}
+
+type blockingWebSocketConn struct {
+	reading chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingWebSocketConn) WriteMessage(_ int, _ []byte) error { return nil }
+
+func (s *blockingWebSocketConn) ReadMessage() (messageType int, data []byte, err error) {
+	close(s.reading)
+	<-s.closed
+
+	return 0, nil, errors.New("websocket closed")
+}
+
+func (s *blockingWebSocketConn) Close() error {
+	s.once.Do(func() { close(s.closed) })
+
+	return nil
+}
+
+type trafficWebSocketConn struct {
+	spyWebSocketConn
+	reading chan struct{}
+	release chan struct{}
+	read    bool
+}
+
+func (s *trafficWebSocketConn) ReadMessage() (messageType int, data []byte, err error) {
+	if s.read {
+		return 0, nil, errors.New("browser disconnected")
+	}
+
+	s.read = true
+	close(s.reading)
+	<-s.release
+
+	return websocket.BinaryMessage, []byte{1}, nil
+}
+
+func TestListenerTrafficUpdatesActivity(t *testing.T) {
+	t.Parallel()
+
+	for _, direction := range []string{"browser", "device"} {
+		direction := direction
+		t.Run(direction, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+
+			oldActivity := time.Now().Add(-time.Minute)
+			connection := &DeviceConnection{
+				Device: entityDevice(), Mode: RedirectModeSOL, Direct: true, ctx: ctx, cancel: cancel,
+				lastActivity: oldActivity,
+			}
+			uc := &UseCase{log: logger.New("silent")}
+			started := make(chan struct{})
+			release := make(chan struct{})
+			done := make(chan struct{})
+
+			if direction == "browser" {
+				connection.Conn = &trafficWebSocketConn{reading: started, release: release}
+				uc.redirection = &spyRedirection{}
+
+				go func() {
+					defer close(done)
+
+					uc.ListenToBrowser(connection)
+				}()
+			} else {
+				connection.Conn = &spyWebSocketConn{}
+				uc.redirection = &handoffRedirection{started: started, release: release}
+
+				go func() {
+					defer close(done)
+
+					uc.ListenToDevice(connection)
+				}()
+			}
+
+			<-started
+			connection.mu.RLock()
+			activityWhileBlocked := connection.lastActivity
+			connection.mu.RUnlock()
+			require.Equal(t, oldActivity, activityWhileBlocked)
+			close(release)
+			<-done
+			require.True(t, connection.lastActivity.After(oldActivity))
+		})
+	}
+}
+
+type cleanupRedirection struct {
+	spyRedirection
+	listenStarted chan struct{}
+	endDevice     chan struct{}
+	closed        chan struct{}
+}
+
+func (s *cleanupRedirection) RedirectListen(_ context.Context, _ *DeviceConnection) ([]byte, error) {
+	close(s.listenStarted)
+	<-s.endDevice
+
+	return nil, errors.New("device channel closed")
+}
+
+func (s *cleanupRedirection) RedirectClose(_ context.Context, _ *DeviceConnection) error {
+	close(s.closed)
+
+	return nil
+}
+
+type blockingDeviceErrorLogger struct {
+	logger.Interface
+	started chan struct{}
+	release chan struct{}
+}
+
+func (l *blockingDeviceErrorLogger) Debug(message interface{}, _ ...interface{}) {
+	if message == "KVM device listener stopped" {
+		close(l.started)
+		<-l.release
+	}
+}
+
+func TestDeviceReceiveErrorRejectsReuseBeforeCleanup(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	original := &spyWebSocketConn{}
+	connection := &DeviceConnection{
+		Conn: original, Device: entityDevice(), Mode: RedirectModeKVM, connected: true,
+		ctx: ctx, cancel: cancel, lastActivity: time.Now(),
+	}
+	redirector := &cleanupRedirection{listenStarted: make(chan struct{}), endDevice: make(chan struct{})}
+	log := &blockingDeviceErrorLogger{Interface: logger.New("silent"), started: make(chan struct{}), release: make(chan struct{})}
+	uc := &UseCase{
+		redirection: redirector, redirConnections: map[string]*DeviceConnection{"test-guid-kvm": connection}, log: log,
+	}
+
+	var releaseDevice, releaseLog sync.Once
+
+	t.Cleanup(func() {
+		releaseDevice.Do(func() { close(redirector.endDevice) })
+		releaseLog.Do(func() { close(log.release) })
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+
+		uc.ListenToDevice(connection)
+	}()
+
+	select {
+	case <-redirector.listenStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("device listener did not start")
+	}
+
+	releaseDevice.Do(func() { close(redirector.endDevice) })
+
+	select {
+	case <-log.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("device listener did not report the receive error")
+	}
+
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.False(t, uc.reuseRedirectionConnectionLocked("test-guid-kvm", connection, &websocket.Conn{}))
+	require.Same(t, original, connection.Conn)
+	releaseLog.Do(func() { close(log.release) })
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("device listener did not finish")
+	}
+}
+
+type blockedRedirection struct {
+	spyRedirection
+	listening chan struct{}
+	closed    chan struct{}
+}
+
+func (s *blockedRedirection) RedirectListen(_ context.Context, _ *DeviceConnection) ([]byte, error) {
+	close(s.listening)
+	<-s.closed
+
+	return nil, errors.New("device channel closed")
+}
+
+func (s *blockedRedirection) RedirectSend(_ context.Context, _ *DeviceConnection, _ []byte) error {
+	return errors.New("device send failed")
+}
+
+func (s *blockedRedirection) RedirectClose(_ context.Context, _ *DeviceConnection) error {
+	close(s.closed)
+
+	return nil
+}
+
+func TestCanceledSessionUnblocksListeners(t *testing.T) {
+	t.Parallel()
+
+	for _, reason := range []string{"inactivity", "send error", "parent cancellation"} {
+		reason := reason
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			socket := &blockingWebSocketConn{reading: make(chan struct{}), closed: make(chan struct{})}
+			redirector := &blockedRedirection{listening: make(chan struct{}), closed: make(chan struct{})}
+			connection := &DeviceConnection{
+				Conn: socket, Device: entityDevice(), Mode: RedirectModeKVM, Direct: true, connected: true,
+				ctx: ctx, cancel: cancel, lastActivity: time.Now(),
+				healthTicker: time.NewTicker(time.Millisecond),
+			}
+			uc := &UseCase{
+				redirection: redirector, redirConnections: map[string]*DeviceConnection{"test-guid-kvm": connection},
+				log: logger.New("silent"),
+			}
+
+			t.Cleanup(func() {
+				cancel()
+
+				_ = socket.Close()
+
+				uc.closeRedirection(context.Background(), connection)
+				connection.healthTicker.Stop()
+			})
+
+			uc.startConnectionGoroutines(context.Background(), connection, "test-guid-kvm")
+
+			select {
+			case <-redirector.listening:
+			case <-time.After(5 * time.Second):
+				t.Fatal("device listener did not start")
+			}
+
+			select {
+			case <-socket.reading:
+			case <-time.After(5 * time.Second):
+				t.Fatal("browser listener did not start")
+			}
+
+			switch reason {
+			case "inactivity":
+				connection.mu.Lock()
+				connection.lastActivity = time.Now().Add(-2 * InactivityTimeout)
+				connection.mu.Unlock()
+			case "send error":
+				uc.forwardBrowserMessage(connection, []byte{1})
+			case "parent cancellation":
+				cancel()
+			}
+
+			select {
+			case <-redirector.closed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("device socket was not closed")
+			}
+
+			select {
+			case <-socket.closed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("browser socket was not closed")
+			}
+
+			require.Eventually(t, func() bool {
+				uc.redirMutex.RLock()
+				defer uc.redirMutex.RUnlock()
+
+				_, exists := uc.redirConnections["test-guid-kvm"]
+
+				return !exists
+			}, 5*time.Second, time.Millisecond)
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+		})
+	}
+}
+
+func TestDeviceDisconnectUnblocksBrowserAfterHandoff(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	original := &blockingWebSocketConn{reading: make(chan struct{}), closed: make(chan struct{})}
+	replacement := &blockingWebSocketConn{reading: make(chan struct{}), closed: make(chan struct{})}
+
+	t.Cleanup(func() {
+		_ = original.Close()
+		_ = replacement.Close()
+	})
+
+	connection := &DeviceConnection{
+		Conn: original, Device: entityDevice(), Mode: RedirectModeKVM, connected: true,
+		ctx: ctx, cancel: cancel, lastActivity: time.Now(), healthTicker: time.NewTicker(HeartbeatInterval),
+	}
+	t.Cleanup(connection.healthTicker.Stop)
+
+	redirector := &cleanupRedirection{
+		listenStarted: make(chan struct{}), endDevice: make(chan struct{}), closed: make(chan struct{}),
+	}
+
+	var endDevice sync.Once
+
+	t.Cleanup(func() { endDevice.Do(func() { close(redirector.endDevice) }) })
+
+	uc := &UseCase{
+		redirection: redirector, redirConnections: map[string]*DeviceConnection{"test-guid-kvm": connection},
+		log: logger.New("silent"),
+	}
+
+	uc.startConnectionGoroutines(context.Background(), connection, "test-guid-kvm")
+	require.Eventually(t, func() bool {
+		select {
+		case <-original.reading:
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, time.Millisecond)
+	<-redirector.listenStarted
+
+	connection.mu.Lock()
+	connection.Conn = replacement
+	connection.mu.Unlock()
+
+	_ = original.Close()
+
+	require.Eventually(t, func() bool {
+		select {
+		case <-replacement.reading:
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, time.Millisecond)
+	endDevice.Do(func() { close(redirector.endDevice) })
+
+	select {
+	case <-redirector.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("redirection cleanup did not finish")
+	}
+
+	uc.closeExpiredRedirection(context.Background(), redirectionReservation{existing: connection, expired: true})
+
+	require.Eventually(t, func() bool {
+		uc.redirMutex.RLock()
+		defer uc.redirMutex.RUnlock()
+
+		_, exists := uc.redirConnections["test-guid-kvm"]
+
+		return !exists
+	}, 5*time.Second, time.Millisecond)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+
+	select {
+	case <-replacement.closed:
+	default:
+		t.Fatal("replacement websocket was not closed")
+	}
+}
+
+type handoffRedirection struct {
+	started chan struct{}
+	release chan struct{}
+	calls   int
+	mu      sync.Mutex
+}
+
+func (s *handoffRedirection) SetupWsmanClient(_ context.Context, _ entity.Device, _, _ bool) (wsman.Messages, error) {
+	return wsman.Messages{}, nil
+}
+
+func (s *handoffRedirection) RedirectConnect(_ context.Context, _ *DeviceConnection) error {
+	return nil
+}
+
+func (s *handoffRedirection) RedirectClose(_ context.Context, _ *DeviceConnection) error {
+	return nil
+}
+
+func (s *handoffRedirection) RedirectSend(_ context.Context, _ *DeviceConnection, _ []byte) error {
+	return nil
+}
+
+func (s *handoffRedirection) RedirectListen(_ context.Context, _ *DeviceConnection) ([]byte, error) {
+	s.mu.Lock()
+	s.calls++
+	call := s.calls
+	s.mu.Unlock()
+
+	if call == 1 {
+		close(s.started)
+		<-s.release
+
+		return []byte{0x01}, nil
+	}
+
+	return nil, errors.New("connection reset by peer")
+}
+
+func TestListenToDeviceUsesReplacedWebSocket(t *testing.T) {
+	t.Parallel()
+
+	oldSpy := &spyWebSocketConn{}
+	newSpy := &spyWebSocketConn{}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	deviceConnection := &DeviceConnection{
+		Conn:         oldSpy,
+		Mode:         "kvm",
+		connected:    true,
+		Device:       entityDevice(),
+		Direct:       true,
+		ctx:          ctx,
+		cancel:       cancel,
+		healthTicker: time.NewTicker(HeartbeatInterval),
+	}
+
+	t.Cleanup(func() {
+		cancel()
+		deviceConnection.healthTicker.Stop()
+	})
+
+	handoff := &handoffRedirection{started: make(chan struct{}), release: make(chan struct{})}
+	uc := &UseCase{
+		redirection:      handoff,
+		redirConnections: map[string]*DeviceConnection{"test-guid-kvm": deviceConnection},
+		log:              logger.New("silent"),
+	}
+
+	require.True(t, uc.GetRedirectStatus("test-guid", "").IsKVMConnected)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+
+		uc.ListenToDevice(deviceConnection)
+	}()
+
+	<-handoff.started
+	deviceConnection.mu.Lock()
+	deviceConnection.Conn = newSpy
+	deviceConnection.mu.Unlock()
+	close(handoff.release)
+	<-done
+
+	require.False(t, oldSpy.writeMessageCalled)
+	require.False(t, oldSpy.closeCalled)
+	require.True(t, newSpy.writeMessageCalled)
+	require.Equal(t, websocket.BinaryMessage, newSpy.writeMessageType)
+	require.True(t, newSpy.closeMessageCalled)
+	require.True(t, newSpy.closeCalled)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.False(t, uc.GetRedirectStatus("test-guid", "").IsKVMConnected)
+}
+
+type failingWriteWebSocketConn struct {
+	spyWebSocketConn
+	onWrite func()
+}
+
+func (s *failingWriteWebSocketConn) WriteMessage(messageType int, data []byte) error {
+	if messageType == websocket.BinaryMessage {
+		s.onWrite()
+
+		return errors.New("websocket closed during write")
+	}
+
+	return s.spyWebSocketConn.WriteMessage(messageType, data)
+}
+
+func TestListenToDeviceWriteErrorAfterHandoff(t *testing.T) {
+	t.Parallel()
+
+	for _, replace := range []bool{false, true} {
+		replace := replace
+
+		name := "current socket"
+		if replace {
+			name = "replaced socket"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+
+			replacement := &spyWebSocketConn{}
+			connection := &DeviceConnection{
+				Device:    entityDevice(),
+				Mode:      RedirectModeKVM,
+				Direct:    true,
+				connected: true,
+				ctx:       ctx,
+				cancel:    cancel,
+			}
+			connection.Conn = &failingWriteWebSocketConn{onWrite: func() {
+				if replace {
+					connection.mu.Lock()
+					connection.Conn = replacement
+					connection.mu.Unlock()
+				}
+			}}
+
+			handoff := &handoffRedirection{started: make(chan struct{}), release: make(chan struct{})}
+			close(handoff.release)
+
+			uc := &UseCase{
+				redirection:      handoff,
+				redirConnections: map[string]*DeviceConnection{"test-guid-kvm": connection},
+				log:              logger.New("silent"),
+			}
+
+			uc.ListenToDevice(connection)
+
+			if replace {
+				require.Equal(t, 2, handoff.calls, "stale write error must not stop the AMT listener")
+				require.True(t, replacement.closeCalled, "AMT disconnect must still close the replacement")
+			} else {
+				require.Equal(t, 1, handoff.calls, "current socket write error must stop the listener")
+			}
+
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			require.False(t, uc.GetRedirectStatus("test-guid", "").IsKVMConnected)
+		})
+	}
 }
 
 func TestListenToDeviceClosesWebSocketOnAMTDisconnect(t *testing.T) {
@@ -1003,8 +1668,8 @@ func TestListenToDeviceClosesWebSocketOnAMTDisconnect(t *testing.T) {
 
 	uc.ListenToDevice(deviceConnection)
 
-	require.True(t, spy.writeMessageCalled, "expected WriteMessage(CloseMessage) to be called on browser WebSocket")
-	require.Equal(t, websocket.CloseMessage, spy.writeMessageType)
+	require.True(t, spy.closeMessageCalled, "expected WriteMessage(CloseMessage) to be called on browser WebSocket")
+	require.Equal(t, websocket.CloseMessage, spy.closeMessageType)
 	require.True(t, spy.closeCalled, "expected Close() to be called on browser WebSocket")
 }
 
