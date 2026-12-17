@@ -11,6 +11,7 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi/middleware"
+	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 )
 
@@ -36,7 +37,7 @@ func (dr *deviceRoutes) export(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), exportTimeout)
 	defer cancel()
 
-	devicesList, err := dr.t.Get(ctx, maxExportRecords, 0, tenantID)
+	devicesList, err := dr.t.Get(ctx, maxExportRecords, 0, entity.DeviceOrderBy{}, tenantID)
 	if err != nil {
 		dr.logExportAudit(c, userID, tenantID, 0, time.Since(start), outcomeError+": "+err.Error())
 		dr.l.Error(err, "http - devices - v1 - export")

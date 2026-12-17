@@ -8,6 +8,7 @@ import (
 	"github.com/go-fuego/fuego"
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 )
 
@@ -97,6 +98,7 @@ func (f *FuegoAdapter) registerDeviceQueryRoutes() {
 		fuego.OptionQueryInt("$top", "Number of records to return"),
 		fuego.OptionQueryInt("$skip", "Number of records to skip"),
 		fuego.OptionQueryBool("$count", "Include total count"),
+		fuego.OptionQuery("$orderby", "Sort order: hostname, guid or connectionStatus, optionally followed by asc or desc (default guid asc). Host names sort case-insensitively; SQLite and MongoDB fold only ASCII letters, PostgreSQL follows its locale"),
 		fuego.OptionQuery("tags", "Comma-separated list of tags to filter devices"),
 		fuego.OptionQuery("method", "Method to filter tags (any/all)"),
 		fuego.OptionQuery("hostname", "Filter devices by host name"),
@@ -170,13 +172,39 @@ func (f *FuegoAdapter) registerDeviceCertificateRoutes() {
 	)
 }
 
+// DeviceExistsResponse is the 409 body of Create Device. error and message
+// keep the shape of every other error; guid and discovered name the record
+// the device already has.
+type DeviceExistsResponse struct {
+	Error      string `json:"error" example:"This device is already added."`
+	Message    string `json:"message" example:"This device is already added."`
+	GUID       string `json:"guid" example:"123e4567-e89b-12d3-a456-426614174000"`
+	Discovered bool   `json:"discovered" example:"false"`
+}
+
 func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 	fuego.Post(
 		f.server, "/api/v1/devices", f.createDevice,
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("Create Device"),
-		fuego.OptionDescription("Create a new device. If useTLS is omitted, it defaults to true."),
+		fuego.OptionDescription("Create a new device. If useTLS is omitted, it defaults to true. "+
+			"id, createdDate, and lastUpdated are server-generated and read-only. "+
+			"connectionType is CIRA or Direct; when omitted or empty it is derived from the MPS credentials "+
+			"(CIRA when mpsusername is set, otherwise Direct). A discovered device without mpsusername has none "+
+			"until it is managed. productType is optional client-supplied metadata. "+
+			"When guid is omitted, the device is saved without being contacted, under a generated guid. "+
+			"With a hostname, username and password that guid is a placeholder: deviceInfo.guidUnresolved is set, "+
+			"and POST /api/v1/devices/resolve/{guid} reads the AMT UUID later. Without them it is not marked "+
+			"and cannot be resolved. "+
+			"With testConnection=true Console connects to the device with the supplied hostname and AMT credentials, "+
+			"reads the AMT UUID, and uses it as the guid; the request fails with 400 if the device cannot be reached. "+
+			"A CIRA device (mpsusername set, or connectionType CIRA) is never saved under a placeholder, because it "+
+			"signs in with its AMT UUID: without testConnection=true the request fails with 400 and asks for the guid. "+
+			"When the guid already has a record the request fails with 409; the response names that record's guid and "+
+			"says whether it is still a discovered device."),
+		fuego.OptionQueryBool("testConnection", "Read the AMT UUID from the device before saving it, and fail when it cannot be read"),
 		fuego.OptionDefaultStatusCode(http.StatusCreated),
+		fuego.OptionAddResponse(http.StatusConflict, "The device already has a record", fuego.Response{Type: DeviceExistsResponse{}}),
 		protectedRouteOptions(),
 	)
 
@@ -184,8 +212,28 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 		f.server, "/api/v1/devices", f.updateDevice,
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("Update Device"),
-		fuego.OptionDescription("Update an existing device.\n\n"+
+		fuego.OptionDescription("Update an existing device. id and createdDate are immutable; lastUpdated is refreshed by the "+
+			"server on every edit. A request that names no editable field changes nothing and leaves lastUpdated as is. "+
+			"connectionType is CIRA or Direct; a PATCH that omits it or sends it empty keeps the stored "+
+			"value, unless the same PATCH changes mpsusername, in which case it is derived again (CIRA when mpsusername is set, "+
+			"otherwise Direct). A device that has none gets one derived the same way. productType is optional client-supplied metadata.\n\n"+
 			"Supplying a password for a discovered device moves it to managed."),
+		protectedRouteOptions(),
+	)
+
+	fuego.Post(
+		f.server, "/api/v1/devices/resolve/{guid}", f.resolveDeviceGUID,
+		fuego.OptionTags("Devices"),
+		fuego.OptionSummary("Resolve Device GUID"),
+		fuego.OptionDescription("Look up the AMT UUID of a device that was added under a placeholder guid "+
+			"(deviceInfo.guidUnresolved) and return the device as it stands afterwards. If its guid is not a "+
+			"placeholder, it is returned unchanged. If the AMT UUID cannot be read, the request fails with 400 "+
+			"and a short reason, and nothing changes. If the AMT UUID is read, the "+
+			"record moves to that guid and keeps its id. If the AMT UUID belongs to a soft-deleted record, that record "+
+			"is restored with this record's details. If it belongs to a live record, the request fails with 409."),
+		fuego.OptionPath("guid", "Device GUID"),
+		fuego.OptionAddResponse(http.StatusBadRequest, "The AMT UUID could not be read; the message says why", fuego.Response{Type: ErrorResponse{}}),
+		fuego.OptionAddResponse(http.StatusConflict, "The device is already registered under its AMT UUID", fuego.Response{Type: ErrorResponse{}}),
 		protectedRouteOptions(),
 	)
 
@@ -193,7 +241,10 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 		f.server, "/api/v1/devices/{guid}", f.deleteDevice,
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("Delete Device"),
-		fuego.OptionDescription("Delete a device by ID"),
+		fuego.OptionDescription("Delete a device by GUID. By default the record is removed. When Console runs with "+
+			"soft delete enabled (app.soft_delete_devices / APP_SOFT_DELETE_DEVICES), the record is kept, flagged and "+
+			"hidden from every read; adding a device with the same GUID later restores it with the new details, "+
+			"keeping its original id and createdDate."),
 		fuego.OptionPath("guid", "Device GUID"),
 		fuego.OptionDefaultStatusCode(http.StatusNoContent),
 		protectedRouteOptions(),
@@ -243,6 +294,11 @@ func (f *FuegoAdapter) getDevices(_ fuego.ContextNoBody) (dto.DeviceCountRespons
 			ConnectionStatus: true,
 			Hostname:         exampleDeviceHost,
 			DeviceInfo:       exampleDeviceInfo(),
+			ID:               exampleDeviceID,
+			CreatedDate:      exampleCreatedDate,
+			LastUpdated:      exampleLastUpdated,
+			ConnectionType:   entity.ConnectionTypeCIRA,
+			ProductType:      "vPro",
 		},
 		{
 			GUID:             "example-guid-2",
@@ -251,6 +307,11 @@ func (f *FuegoAdapter) getDevices(_ fuego.ContextNoBody) (dto.DeviceCountRespons
 			ConnectionStatus: false,
 			Hostname:         "device2.example.com",
 			DeviceInfo:       exampleDeviceInfo(),
+			ID:               "7a1d4c0e-3b7f-4e1a-9c2d-0f6b8e5a2c11",
+			CreatedDate:      exampleCreatedDate,
+			LastUpdated:      exampleLastUpdated,
+			ConnectionType:   entity.ConnectionTypeDirect,
+			ProductType:      "ISM",
 		},
 	}
 
@@ -397,6 +458,11 @@ func (f *FuegoAdapter) getDeviceByID(_ fuego.ContextNoBody) (dto.Device, error) 
 		ConnectionStatus: true,
 		Hostname:         exampleDeviceHost,
 		DeviceInfo:       exampleDeviceInfo(),
+		ID:               exampleDeviceID,
+		CreatedDate:      exampleCreatedDate,
+		LastUpdated:      exampleLastUpdated,
+		ConnectionType:   entity.ConnectionTypeCIRA,
+		ProductType:      "vPro",
 	}, nil
 }
 
@@ -467,4 +533,8 @@ func (f *FuegoAdapter) updateDevice(c fuego.ContextWithBody[dto.Device]) (dto.De
 
 func (f *FuegoAdapter) deleteDevice(_ fuego.ContextNoBody) (NoContentResponse, error) {
 	return NoContentResponse{}, nil
+}
+
+func (f *FuegoAdapter) resolveDeviceGUID(_ fuego.ContextNoBody) (dto.Device, error) {
+	return dto.Device{GUID: exampleDeviceGUID}, nil
 }

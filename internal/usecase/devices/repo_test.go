@@ -3,6 +3,12 @@ package devices_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +20,7 @@ import (
 	"github.com/device-management-toolkit/console/internal/mocks"
 	"github.com/device-management-toolkit/console/internal/repoerrors"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
+	wsmanAPI "github.com/device-management-toolkit/console/internal/usecase/devices/wsman"
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
 
@@ -23,6 +30,61 @@ func ptr(s string) *string {
 
 func boolPtr(v bool) *bool {
 	return &v
+}
+
+// insertedDevice matches the entity passed to repo.Insert, asserting the
+// server-set ID/CreatedDate/LastUpdated are populated (LastUpdated == CreatedDate)
+// while ignoring their non-deterministic values.
+type insertedDevice struct{ want *entity.Device }
+
+func (m insertedDevice) Matches(x any) bool {
+	got, ok := x.(*entity.Device)
+	if !ok || got == nil {
+		return false
+	}
+
+	if got.ID == "" || got.CreatedDate == "" {
+		return false
+	}
+
+	if got.LastUpdated != got.CreatedDate {
+		return false
+	}
+
+	cp := *got
+	cp.ID = ""
+	cp.CreatedDate = ""
+	cp.LastUpdated = ""
+
+	return reflect.DeepEqual(&cp, m.want)
+}
+
+func (m insertedDevice) String() string {
+	return fmt.Sprintf("matches %+v (ignoring server-set ID/CreatedDate/LastUpdated)", m.want)
+}
+
+// updatedDevice matches the entity passed to repo.Update, asserting the
+// server-set LastUpdated was refreshed (non-empty) while ignoring its value.
+type updatedDevice struct{ want *entity.Device }
+
+func (m updatedDevice) Matches(x any) bool {
+	got, ok := x.(*entity.Device)
+	if !ok || got == nil {
+		return false
+	}
+
+	if got.LastUpdated == "" {
+		return false
+	}
+
+	cp := *got
+	cp.LastUpdated = ""
+
+	return reflect.DeepEqual(&cp, m.want)
+}
+
+func (m updatedDevice) String() string {
+	return fmt.Sprintf("matches %+v (ignoring server-set LastUpdated)", m.want)
 }
 
 type testUsecase struct {
@@ -127,7 +189,7 @@ func TestGet(t *testing.T) {
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				repo.EXPECT().
-					Get(context.Background(), 10, 0, "tenant-id-456").
+					Get(context.Background(), 10, 0, entity.DeviceOrderBy{}, "tenant-id-456").
 					Return(testDevices, nil)
 			},
 			res: testDeviceDTOs,
@@ -140,7 +202,7 @@ func TestGet(t *testing.T) {
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				repo.EXPECT().
-					Get(context.Background(), 5, 0, "tenant-id-456").
+					Get(context.Background(), 5, 0, entity.DeviceOrderBy{}, "tenant-id-456").
 					Return(nil, devices.ErrDatabase)
 			},
 			res: []dto.Device(nil),
@@ -153,7 +215,7 @@ func TestGet(t *testing.T) {
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				repo.EXPECT().
-					Get(context.Background(), 10, 20, "tenant-id-456").
+					Get(context.Background(), 10, 20, entity.DeviceOrderBy{}, "tenant-id-456").
 					Return([]entity.Device{}, nil)
 			},
 			res: []dto.Device{},
@@ -170,7 +232,7 @@ func TestGet(t *testing.T) {
 
 			tc.mock(repo, management)
 
-			results, err := useCase.Get(context.Background(), tc.top, tc.skip, tc.tenantID)
+			results, err := useCase.Get(context.Background(), tc.top, tc.skip, entity.DeviceOrderBy{}, tc.tenantID)
 
 			require.Equal(t, tc.res, results)
 
@@ -197,7 +259,7 @@ func TestGetActivated(t *testing.T) {
 			skip:     0,
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetActivated(context.Background(), 10, 0, "tenant-id-456").Return(testDevices, nil)
+				repo.EXPECT().GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(testDevices, nil)
 			},
 			res: testDeviceDTOs,
 			err: nil,
@@ -208,7 +270,7 @@ func TestGetActivated(t *testing.T) {
 			skip:     0,
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetActivated(context.Background(), 5, 0, "tenant-id-456").Return(nil, devices.ErrDatabase)
+				repo.EXPECT().GetActivated(context.Background(), 5, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(nil, devices.ErrDatabase)
 			},
 			res: []dto.Device(nil),
 			err: devices.ErrDatabase,
@@ -224,7 +286,7 @@ func TestGetActivated(t *testing.T) {
 
 			tc.mock(repo, management)
 
-			results, err := useCase.GetActivated(context.Background(), tc.top, tc.skip, tc.tenantID)
+			results, err := useCase.GetActivated(context.Background(), tc.top, tc.skip, entity.DeviceOrderBy{}, tc.tenantID)
 
 			require.Equal(t, tc.res, results)
 
@@ -251,7 +313,7 @@ func TestGetDiscovered(t *testing.T) {
 			skip:     0,
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetDiscovered(context.Background(), 10, 0, "tenant-id-456").Return(testDevices, nil)
+				repo.EXPECT().GetDiscovered(context.Background(), 10, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(testDevices, nil)
 			},
 			res: testDeviceDTOs,
 			err: nil,
@@ -262,7 +324,7 @@ func TestGetDiscovered(t *testing.T) {
 			skip:     0,
 			tenantID: "tenant-id-456",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
-				repo.EXPECT().GetDiscovered(context.Background(), 5, 0, "tenant-id-456").Return(nil, devices.ErrDatabase)
+				repo.EXPECT().GetDiscovered(context.Background(), 5, 0, entity.DeviceOrderBy{}, "tenant-id-456").Return(nil, devices.ErrDatabase)
 			},
 			res: []dto.Device(nil),
 			err: devices.ErrDatabase,
@@ -278,7 +340,7 @@ func TestGetDiscovered(t *testing.T) {
 
 			tc.mock(repo, management)
 
-			results, err := useCase.GetDiscovered(context.Background(), tc.top, tc.skip, tc.tenantID)
+			results, err := useCase.GetDiscovered(context.Background(), tc.top, tc.skip, entity.DeviceOrderBy{}, tc.tenantID)
 
 			require.Equal(t, tc.res, results)
 
@@ -395,10 +457,12 @@ func TestDelete(t *testing.T) {
 			name:     "successful deletion",
 			guid:     "guid-123",
 			tenantID: "tenant-id-456",
-			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
+			mock: func(repo *mocks.MockDeviceManagementRepository, management *mocks.MockWSMAN) {
 				repo.EXPECT().
 					Delete(context.Background(), "guid-123", "tenant-id-456").
 					Return(true, nil)
+				// The cached connection of the deleted device is dropped.
+				management.EXPECT().DestroyWsmanClient(dto.Device{GUID: "guid-123"})
 			},
 			err: nil,
 		},
@@ -438,22 +502,67 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+// TestDelete_SoftDelete: with soft delete enabled, Delete flags the record
+// through SoftDelete and never removes the row.
+func TestDelete_SoftDelete(t *testing.T) {
+	t.Parallel()
+
+	newUseCase := func(t *testing.T) (*devices.UseCase, *mocks.MockDeviceManagementRepository) {
+		t.Helper()
+
+		mockCtl := gomock.NewController(t)
+		repo := mocks.NewMockDeviceManagementRepository(mockCtl)
+		wsmanMock := mocks.NewMockWSMAN(mockCtl)
+		wsmanMock.EXPECT().Worker().Return().AnyTimes()
+		// Only a delete that removed a record drops its cached connection.
+		wsmanMock.EXPECT().DestroyWsmanClient(dto.Device{GUID: "guid-123"}).MaxTimes(1)
+
+		useCase := devices.New(repo, wsmanMock, mocks.NewMockRedirection(mockCtl), logger.New("error"), mocks.MockCrypto{}, devices.WithSoftDelete(true))
+
+		return useCase, repo
+	}
+
+	t.Run("flags the record", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo := newUseCase(t)
+		repo.EXPECT().SoftDelete(context.Background(), "guid-123", "tenant-id-456").Return(true, nil)
+
+		require.NoError(t, useCase.Delete(context.Background(), "GUID-123", "tenant-id-456"))
+	})
+
+	t.Run("not found when no live device matches", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo := newUseCase(t)
+		repo.EXPECT().SoftDelete(context.Background(), "guid-456", "tenant-id-456").Return(false, nil)
+
+		err := useCase.Delete(context.Background(), "guid-456", "tenant-id-456")
+
+		var notFoundErr repoerrors.NotFoundError
+
+		require.ErrorAs(t, err, &notFoundErr)
+	})
+}
+
 func TestUpdate(t *testing.T) {
 	t.Parallel()
 
 	device := &entity.Device{
-		GUID:         "device-guid-123",
-		TenantID:     "tenant-id-456",
-		Password:     "encrypted",
-		MPSPassword:  nil,
-		MEBXPassword: nil,
-		Tags:         "hello,test",
+		ConnectionType: entity.ConnectionTypeDirect,
+		GUID:           "device-guid-123",
+		TenantID:       "tenant-id-456",
+		Password:       "encrypted",
+		MPSPassword:    nil,
+		MEBXPassword:   nil,
+		Tags:           "hello,test",
 	}
 
 	deviceDTO := &dto.Device{
-		GUID:     "device-guid-123",
-		TenantID: "tenant-id-456",
-		Tags:     []string{"hello", "test"},
+		ConnectionType: entity.ConnectionTypeDirect,
+		GUID:           "device-guid-123",
+		TenantID:       "tenant-id-456",
+		Tags:           []string{"hello", "test"},
 	}
 
 	tests := []testUsecase{
@@ -461,7 +570,7 @@ func TestUpdate(t *testing.T) {
 			name: "successful update",
 			mock: func(repo *mocks.MockDeviceManagementRepository, management *mocks.MockWSMAN) {
 				repo.EXPECT().
-					Update(context.Background(), device).
+					Update(context.Background(), updatedDevice{device}).
 					Return(true, nil)
 				repo.EXPECT().
 					GetByID(context.Background(), "device-guid-123", "tenant-id-456").
@@ -476,7 +585,7 @@ func TestUpdate(t *testing.T) {
 			name: "update fails - not found",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				repo.EXPECT().
-					Update(context.Background(), device).
+					Update(context.Background(), updatedDevice{device}).
 					Return(false, nil)
 			},
 			res: (*dto.Device)(nil),
@@ -486,7 +595,7 @@ func TestUpdate(t *testing.T) {
 			name: "update fails - database error",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				repo.EXPECT().
-					Update(context.Background(), device).
+					Update(context.Background(), updatedDevice{device}).
 					Return(false, devices.ErrDatabase)
 			},
 			res: (*dto.Device)(nil),
@@ -519,15 +628,16 @@ func TestInsert(t *testing.T) {
 			name: "successful insertion",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				device := &entity.Device{
-					GUID:         "device-guid-123",
-					Password:     "encrypted",
-					MPSPassword:  nil,
-					MEBXPassword: nil,
-					TenantID:     "tenant-id-456",
+					ConnectionType: entity.ConnectionTypeDirect,
+					GUID:           "device-guid-123",
+					Password:       "encrypted",
+					MPSPassword:    nil,
+					MEBXPassword:   nil,
+					TenantID:       "tenant-id-456",
 				}
 
 				repo.EXPECT().
-					Insert(context.Background(), device).
+					Insert(context.Background(), insertedDevice{want: device}).
 					Return("unique-device-id", nil)
 				repo.EXPECT().
 					GetByID(context.Background(), device.GUID, "tenant-id-456").
@@ -540,15 +650,16 @@ func TestInsert(t *testing.T) {
 			name: "insertion fails - database error",
 			mock: func(repo *mocks.MockDeviceManagementRepository, _ *mocks.MockWSMAN) {
 				device := &entity.Device{
-					GUID:         "device-guid-123",
-					Password:     "encrypted",
-					MPSPassword:  nil,
-					MEBXPassword: nil,
-					TenantID:     "tenant-id-456",
+					ConnectionType: entity.ConnectionTypeDirect,
+					GUID:           "device-guid-123",
+					Password:       "encrypted",
+					MPSPassword:    nil,
+					MEBXPassword:   nil,
+					TenantID:       "tenant-id-456",
 				}
 
 				repo.EXPECT().
-					Insert(context.Background(), device).
+					Insert(context.Background(), insertedDevice{want: device}).
 					Return("", devices.ErrDatabase)
 			},
 			res: (*dto.Device)(nil),
@@ -591,12 +702,13 @@ func TestUpdateWithPasswords(t *testing.T) {
 
 	// Entity with encrypted passwords (what gets stored in DB)
 	deviceWithPasswords := &entity.Device{
-		GUID:         "device-guid-123",
-		TenantID:     "tenant-id-456",
-		Password:     "encrypted",
-		MPSPassword:  ptr("encrypted"),
-		MEBXPassword: ptr("encrypted"),
-		Tags:         "hello,test",
+		ConnectionType: entity.ConnectionTypeDirect,
+		GUID:           "device-guid-123",
+		TenantID:       "tenant-id-456",
+		Password:       "encrypted",
+		MPSPassword:    ptr("encrypted"),
+		MEBXPassword:   ptr("encrypted"),
+		Tags:           "hello,test",
 	}
 
 	// DTO with plaintext passwords (what comes from API)
@@ -610,11 +722,12 @@ func TestUpdateWithPasswords(t *testing.T) {
 
 	// Expected DTO result (passwords not returned without includeSecrets)
 	expectedDTO := &dto.Device{
-		GUID:         "device-guid-123",
-		TenantID:     "tenant-id-456",
-		Tags:         []string{"hello", "test"},
-		MPSPassword:  "encrypted",
-		MEBXPassword: "encrypted",
+		ConnectionType: entity.ConnectionTypeDirect,
+		GUID:           "device-guid-123",
+		TenantID:       "tenant-id-456",
+		Tags:           []string{"hello", "test"},
+		MPSPassword:    "encrypted",
+		MEBXPassword:   "encrypted",
 	}
 
 	t.Run("successful update with passwords", func(t *testing.T) {
@@ -623,7 +736,7 @@ func TestUpdateWithPasswords(t *testing.T) {
 		useCase, repo, management := devicesTest(t)
 
 		repo.EXPECT().
-			Update(context.Background(), deviceWithPasswords).
+			Update(context.Background(), updatedDevice{deviceWithPasswords}).
 			Return(true, nil)
 		repo.EXPECT().
 			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
@@ -648,15 +761,16 @@ func TestInsertWithPasswords(t *testing.T) {
 
 		// Entity with encrypted passwords
 		deviceWithPasswords := &entity.Device{
-			GUID:         "device-guid-123",
-			TenantID:     "tenant-id-456",
-			Password:     "encrypted",
-			MPSPassword:  ptr("encrypted"),
-			MEBXPassword: ptr("encrypted"),
+			ConnectionType: entity.ConnectionTypeDirect,
+			GUID:           "device-guid-123",
+			TenantID:       "tenant-id-456",
+			Password:       "encrypted",
+			MPSPassword:    ptr("encrypted"),
+			MEBXPassword:   ptr("encrypted"),
 		}
 
 		repo.EXPECT().
-			Insert(context.Background(), deviceWithPasswords).
+			Insert(context.Background(), insertedDevice{want: deviceWithPasswords}).
 			Return("unique-device-id", nil)
 		repo.EXPECT().
 			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
@@ -819,12 +933,13 @@ func TestDelete_UUIDNormalization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			useCase, repo, _ := devicesTest(t)
+			useCase, repo, management := devicesTest(t)
 
 			// Expect the normalized (lowercase) GUID to be passed to the repository
 			repo.EXPECT().
 				Delete(context.Background(), tc.expectGUID, "tenant-id-456").
 				Return(true, nil)
+			management.EXPECT().DestroyWsmanClient(dto.Device{GUID: tc.expectGUID})
 
 			err := useCase.Delete(context.Background(), tc.inputGUID, "tenant-id-456")
 
@@ -851,20 +966,22 @@ func TestUpdate_UUIDNormalization(t *testing.T) {
 
 		// Expected entity with lowercase GUID (after normalization)
 		expectedEntity := &entity.Device{
-			GUID:     "aaf0c395-c2a2-992e-5655-48210b50d8c9",
-			TenantID: "tenant-id-456",
-			Password: "encrypted",
+			ConnectionType: entity.ConnectionTypeDirect,
+			GUID:           "aaf0c395-c2a2-992e-5655-48210b50d8c9",
+			TenantID:       "tenant-id-456",
+			Password:       "encrypted",
 		}
 
 		// Expected DTO result
 		expectedDTO := &dto.Device{
-			GUID:     "aaf0c395-c2a2-992e-5655-48210b50d8c9",
-			TenantID: "tenant-id-456",
-			Tags:     nil,
+			ConnectionType: entity.ConnectionTypeDirect,
+			GUID:           "aaf0c395-c2a2-992e-5655-48210b50d8c9",
+			TenantID:       "tenant-id-456",
+			Tags:           nil,
 		}
 
 		repo.EXPECT().
-			Update(context.Background(), expectedEntity).
+			Update(context.Background(), updatedDevice{expectedEntity}).
 			Return(true, nil)
 		repo.EXPECT().
 			GetByID(context.Background(), "aaf0c395-c2a2-992e-5655-48210b50d8c9", "tenant-id-456").
@@ -934,23 +1051,25 @@ func TestUpdatePartial(t *testing.T) {
 	// Only fields without omitempty tag are included in JSON for zero values.
 	expectedDeviceInfoJSON := `{"fwVersion":"16.1.30","fwBuild":"3400","fwSku":"","discovered":true,"firstDiscovered":"2026-05-20T00:00:00Z","currentMode":"","features":"","ipAddress":"10.0.0.55","lastSynced":"2026-05-21T00:00:00Z","lmsInstalled":true}`
 	expectedEntity := &entity.Device{
-		GUID:         "device-guid-123",
-		TenantID:     "tenant-id-456",
-		Hostname:     "new-hostname",
-		DeviceInfo:   expectedDeviceInfoJSON,
-		Tags:         "lab,floor-2",
-		MPSUsername:  "admin",
-		Username:     "amtadmin",
-		Password:     "encrypted",
-		MPSPassword:  ptr("encrypted"),
-		MEBXPassword: ptr("encrypted"),
-		Discovered:   boolPtr(true),
+		ConnectionType: entity.ConnectionTypeCIRA,
+		GUID:           "device-guid-123",
+		TenantID:       "tenant-id-456",
+		Hostname:       "new-hostname",
+		DeviceInfo:     expectedDeviceInfoJSON,
+		Tags:           "lab,floor-2",
+		MPSUsername:    "admin",
+		Username:       "amtadmin",
+		Password:       "encrypted",
+		MPSPassword:    ptr("encrypted"),
+		MEBXPassword:   ptr("encrypted"),
+		Discovered:     boolPtr(true),
 	}
 
 	expectedDTO := &dto.Device{
-		GUID:     "device-guid-123",
-		TenantID: "tenant-id-456",
-		Hostname: "new-hostname",
+		ConnectionType: entity.ConnectionTypeCIRA,
+		GUID:           "device-guid-123",
+		TenantID:       "tenant-id-456",
+		Hostname:       "new-hostname",
 		DeviceInfo: &dto.DeviceInfo{
 			FWVersion:       "16.1.30",
 			FWBuild:         "3400",
@@ -983,10 +1102,15 @@ func TestUpdatePartial(t *testing.T) {
 				require.NotNil(t, actualEntity)
 				require.JSONEq(t, expectedDeviceInfoJSON, actualEntity.DeviceInfo)
 
+				// Update stamps a fresh server-managed LastUpdated; assert it was
+				// set, then zero it for the field-by-field comparison below.
+				require.NotEmpty(t, actualEntity.LastUpdated)
+
 				expectedWithoutInfo := *expectedEntity
 				actualWithoutInfo := *actualEntity
 				expectedWithoutInfo.DeviceInfo = ""
 				actualWithoutInfo.DeviceInfo = ""
+				actualWithoutInfo.LastUpdated = ""
 				require.Equal(t, expectedWithoutInfo, actualWithoutInfo)
 
 				var actualInfo dto.DeviceInfo
@@ -1035,6 +1159,64 @@ func TestUpdatePartial(t *testing.T) {
 		require.Nil(t, result)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), devices.ErrDatabase.Error())
+	})
+
+	t.Run("skips the write when no editable field is provided", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		stored := *existing
+		stored.LastUpdated = "2026-06-19T09:30:00Z"
+
+		// Only the read is expected: gomock fails the test on any repo.Update or
+		// DestroyWsmanClient call.
+		repo.EXPECT().
+			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+			Return(&stored, nil)
+
+		serverManagedOnly := map[string]bool{
+			"guid":        true,
+			"id":          true,
+			"createddate": true,
+			"lastupdated": true,
+			"unknown":     true,
+		}
+
+		result, err := useCase.Update(context.Background(), incoming, serverManagedOnly)
+
+		require.NoError(t, err)
+		require.Equal(t, "old-hostname", result.Hostname)
+		require.Equal(t, "2026-06-19T09:30:00Z", result.LastUpdated)
+		require.Empty(t, result.Password)
+	})
+
+	t.Run("skips the write when deviceInfo names only unknown keys", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		stored := *existing
+		stored.LastUpdated = "2026-06-19T09:30:00Z"
+
+		// Only the read is expected: gomock fails the test on any repo.Update or
+		// DestroyWsmanClient call.
+		repo.EXPECT().
+			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+			Return(&stored, nil)
+
+		serverManagedOnly := map[string]bool{
+			"guid":                   true,
+			"deviceinfo":             true,
+			"deviceinfo.futurefield": true,
+		}
+
+		result, err := useCase.Update(context.Background(), incoming, serverManagedOnly)
+
+		require.NoError(t, err)
+		require.Equal(t, "old-hostname", result.Hostname)
+		require.Equal(t, "2026-06-19T09:30:00Z", result.LastUpdated)
+		require.Empty(t, result.Password)
 	})
 }
 
@@ -1353,4 +1535,600 @@ func TestUpdateWithCredentialsManagesDiscoveredDevice(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestListsPassOrderByToRepo(t *testing.T) {
+	t.Parallel()
+
+	orderBy := entity.DeviceOrderBy{Field: entity.DeviceSortHostname, Descending: true}
+	rows := []entity.Device{{GUID: "guid-1", TenantID: "t1"}}
+	ctx := context.Background()
+
+	useCase, repo, _ := devicesTest(t)
+
+	repo.EXPECT().Get(ctx, 5, 10, orderBy, "t1").Return(rows, nil)
+	repo.EXPECT().GetActivated(ctx, 5, 10, orderBy, "t1").Return(rows, nil)
+	repo.EXPECT().GetDiscovered(ctx, 5, 10, orderBy, "t1").Return(rows, nil)
+	repo.EXPECT().GetByTags(ctx, []string{"a", "b"}, "AND", 5, 10, orderBy, "t1").Return(rows, nil)
+
+	_, err := useCase.Get(ctx, 5, 10, orderBy, "t1")
+	require.NoError(t, err)
+
+	_, err = useCase.GetActivated(ctx, 5, 10, orderBy, "t1")
+	require.NoError(t, err)
+
+	_, err = useCase.GetDiscovered(ctx, 5, 10, orderBy, "t1")
+	require.NoError(t, err)
+
+	_, err = useCase.GetByTags(ctx, "a,b", "AND", 5, 10, orderBy, "t1")
+	require.NoError(t, err)
+}
+
+// TestInsert_ConnectionType covers the server-side connectionType rule on
+// create: derived from the MPS credentials when absent, canonicalized when
+// supplied, rejected when it is neither CIRA nor Direct.
+func TestInsert_ConnectionType(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   dto.Device
+		want string
+	}{
+		{
+			name: "derives Direct without MPS credentials",
+			in:   dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"},
+			want: entity.ConnectionTypeDirect,
+		},
+		{
+			name: "discovered device without MPS credentials gets none",
+			in: dto.Device{
+				GUID: "device-guid-123", TenantID: "tenant-id-456",
+				DeviceInfo: &dto.DeviceInfo{CurrentMode: "not activated"},
+			},
+			want: "",
+		},
+		{
+			name: "discovered device keeps the value it is registered with",
+			in: dto.Device{
+				GUID: "device-guid-123", TenantID: "tenant-id-456", ConnectionType: "CIRA",
+				DeviceInfo: &dto.DeviceInfo{CurrentMode: "not activated"},
+			},
+			want: entity.ConnectionTypeCIRA,
+		},
+		{
+			name: "derives CIRA from mpsusername",
+			in:   dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", MPSUsername: "admin"},
+			want: entity.ConnectionTypeCIRA,
+		},
+		{
+			name: "canonicalizes an explicit lowercase value",
+			in:   dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ConnectionType: "cira"},
+			want: entity.ConnectionTypeCIRA,
+		},
+		{
+			name: "keeps an explicit value over the derived one",
+			in:   dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", MPSUsername: "admin", ConnectionType: "Direct"},
+			want: entity.ConnectionTypeDirect,
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			useCase, repo, _ := devicesTest(t)
+
+			repo.EXPECT().
+				Insert(context.Background(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, d *entity.Device) (string, error) {
+					require.Equal(t, tt.want, d.ConnectionType)
+
+					return "", nil
+				})
+			repo.EXPECT().
+				GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+				Return(&entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ConnectionType: tt.want}, nil)
+
+			in := tt.in
+
+			got, err := useCase.Insert(context.Background(), &in)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got.ConnectionType)
+		})
+	}
+
+	t.Run("rejects an unknown value before touching the repository", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, _, _ := devicesTest(t)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ConnectionType: "bogus"})
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+		require.Contains(t, validationErr.Console.FriendlyMessage(), "connectionType must be CIRA or Direct")
+	})
+}
+
+// TestUpdate_ConnectionType covers the rule on PATCH: a request that omits
+// connectionType, or sends it empty, keeps the stored value, unless it changes
+// the MPS username, which derives the value again; a row that has none gets
+// one derived from the merged MPS credentials, unless it is still a discovered
+// device; an explicit value wins and is canonicalized; unknown values fail.
+func TestUpdate_ConnectionType(t *testing.T) {
+	t.Parallel()
+
+	stored := func() *entity.Device {
+		return &entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", MPSUsername: "admin", Password: "encrypted"}
+	}
+
+	storedWith := func(connectionType, deviceInfo string) *entity.Device {
+		d := stored()
+		d.ConnectionType = connectionType
+		d.DeviceInfo = deviceInfo
+
+		return d
+	}
+
+	tests := []struct {
+		name   string
+		stored *entity.Device
+		in     dto.Device
+		fields map[string]bool
+		want   string
+	}{
+		{
+			name:   "legacy row without a value gets one derived from stored mpsusername",
+			stored: stored(),
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", Hostname: "renamed"},
+			fields: map[string]bool{"hostname": true},
+			want:   entity.ConnectionTypeCIRA,
+		},
+		{
+			name:   "omitted connectionType keeps the stored value",
+			stored: storedWith(entity.ConnectionTypeDirect, ""),
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", Hostname: "renamed"},
+			fields: map[string]bool{"hostname": true},
+			want:   entity.ConnectionTypeDirect,
+		},
+		{
+			name:   "clearing mpsusername derives Direct",
+			stored: storedWith(entity.ConnectionTypeCIRA, ""),
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"},
+			fields: map[string]bool{"mpsusername": true},
+			want:   entity.ConnectionTypeDirect,
+		},
+		{
+			name:   "adding mpsusername derives CIRA",
+			stored: &entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", Password: "encrypted", ConnectionType: entity.ConnectionTypeDirect},
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", MPSUsername: "admin"},
+			fields: map[string]bool{"mpsusername": true},
+			want:   entity.ConnectionTypeCIRA,
+		},
+		{
+			name:   "sending the same mpsusername keeps the stored value",
+			stored: storedWith(entity.ConnectionTypeDirect, ""),
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", MPSUsername: "admin"},
+			fields: map[string]bool{"mpsusername": true},
+			want:   entity.ConnectionTypeDirect,
+		},
+		{
+			name:   "explicit value wins over a changed mpsusername",
+			stored: storedWith(entity.ConnectionTypeCIRA, ""),
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ConnectionType: "CIRA"},
+			fields: map[string]bool{"mpsusername": true, "connectiontype": true},
+			want:   entity.ConnectionTypeCIRA,
+		},
+		{
+			name:   "empty connectionType keeps the stored value",
+			stored: storedWith(entity.ConnectionTypeCIRA, ""),
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ConnectionType: " "},
+			fields: map[string]bool{"connectiontype": true},
+			want:   entity.ConnectionTypeCIRA,
+		},
+		{
+			name:   "explicit value is canonicalized",
+			stored: storedWith(entity.ConnectionTypeCIRA, ""),
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ConnectionType: "direct"},
+			fields: map[string]bool{"connectiontype": true},
+			want:   entity.ConnectionTypeDirect,
+		},
+		{
+			name:   "discovered device without a value or mpsusername keeps none",
+			stored: &entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", DeviceInfo: `{"discovered":true}`},
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", Tags: []string{"lab"}},
+			fields: map[string]bool{"tags": true},
+			want:   "",
+		},
+		{
+			name:   "discovered device keeps the value it was registered with",
+			stored: storedWith(entity.ConnectionTypeCIRA, `{"discovered":true}`),
+			in:     dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", Tags: []string{"lab"}},
+			fields: map[string]bool{"tags": true},
+			want:   entity.ConnectionTypeCIRA,
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			useCase, repo, management := devicesTest(t)
+
+			repo.EXPECT().
+				GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+				Return(tt.stored, nil)
+			repo.EXPECT().
+				Update(context.Background(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, d *entity.Device) (bool, error) {
+					require.Equal(t, tt.want, d.ConnectionType)
+
+					return true, nil
+				})
+			repo.EXPECT().
+				GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+				Return(&entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ConnectionType: tt.want}, nil)
+			management.EXPECT().DestroyWsmanClient(gomock.Any())
+
+			in := tt.in
+
+			got, err := useCase.Update(context.Background(), &in, tt.fields)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got.ConnectionType)
+		})
+	}
+
+	t.Run("rejects an unknown value", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().
+			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+			Return(stored(), nil)
+
+		in := dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ConnectionType: "bogus"}
+
+		_, err := useCase.Update(context.Background(), &in, map[string]bool{"connectiontype": true})
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+	})
+}
+
+// TestInsert_RestoresSoftDeleted: adding a device whose GUID belongs to a
+// soft-deleted record revives that record with the new details. The
+// repository keeps the original id and createdDate. A live duplicate still
+// surfaces the conflict.
+func TestInsert_RestoresSoftDeleted(t *testing.T) {
+	t.Parallel()
+
+	conflict := repoerrors.NotUniqueError{}
+
+	t.Run("revives the deleted record in place", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, management := devicesTest(t)
+
+		// A connection cached for the old hostname or credentials is dropped.
+		management.EXPECT().DestroyWsmanClient(dto.Device{GUID: "device-guid-123"})
+
+		restored := &entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", ID: "original-id", CreatedDate: "2026-01-01T00:00:00Z", Hostname: "new-host"}
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().
+			Restore(context.Background(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, d *entity.Device) (bool, error) {
+				require.Equal(t, "device-guid-123", d.GUID)
+				require.Equal(t, "new-host", d.Hostname, "restore applies the new details")
+				require.NotEmpty(t, d.LastUpdated)
+
+				return true, nil
+			})
+		repo.EXPECT().GetByID(context.Background(), "device-guid-123", "tenant-id-456").Return(restored, nil)
+
+		got, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", Hostname: "new-host"})
+		require.NoError(t, err)
+		require.Equal(t, "original-id", got.ID)
+		require.Equal(t, "new-host", got.Hostname)
+	})
+
+	t.Run("live duplicate still conflicts", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, nil)
+		repo.EXPECT().
+			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+			Return(&entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"}, nil)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+
+		var exists devices.ExistsError
+
+		require.ErrorAs(t, err, &exists)
+		require.Equal(t, "device-guid-123", exists.GUID)
+		require.False(t, exists.Discovered)
+		require.Equal(t, "This device is already added.", exists.FriendlyMessage())
+
+		var dbErr repoerrors.DatabaseError
+
+		require.ErrorAs(t, err, &dbErr, "the conflict still maps to 409")
+	})
+
+	t.Run("live duplicate in Discovered is named as such", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, nil)
+		repo.EXPECT().
+			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+			Return(&entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456", DeviceInfo: `{"discovered":true}`}, nil)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+
+		var exists devices.ExistsError
+
+		require.ErrorAs(t, err, &exists)
+		require.True(t, exists.Discovered)
+		require.Equal(t, "This device is already in Discovered.", exists.FriendlyMessage())
+	})
+
+	t.Run("live duplicate that cannot be read keeps the plain conflict", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, nil)
+		repo.EXPECT().GetByID(context.Background(), "device-guid-123", "tenant-id-456").Return(nil, nil)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+
+		var exists devices.ExistsError
+
+		require.Error(t, err)
+		require.NotErrorAs(t, err, &exists)
+	})
+
+	t.Run("a failed restore is reported", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", conflict)
+		repo.EXPECT().Restore(context.Background(), gomock.Any()).Return(false, devices.ErrDatabase)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+
+		var dbErr repoerrors.DatabaseError
+
+		require.ErrorAs(t, err, &dbErr)
+	})
+
+	t.Run("non-conflict errors are not retried", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().Insert(context.Background(), gomock.Any()).Return("", devices.ErrDatabase)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"})
+		require.Error(t, err)
+	})
+}
+
+// TestInsert_ResolvesGUIDFromDevice: a device added with testConnection is keyed by
+// the AMT UUID read from the hardware, so a later rpc-go registration or CIRA
+// connection matches the same record. The probe client is torn down after the
+// lookup, and the record is never written when the device cannot be reached.
+func TestInsert_ResolvesGUIDFromDevice(t *testing.T) {
+	t.Parallel()
+
+	const amtUUID = "4C4C4544-0046-3510-8050-C2C04F365033"
+
+	incoming := func() *dto.Device {
+		return &dto.Device{TenantID: "tenant-id-456", Hostname: "10.0.0.5", Username: "admin", Password: "P@ssw0rd", TestConnection: true}
+	}
+
+	t.Run("uses the lowercased AMT UUID as the guid", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, management := devicesTest(t)
+		client := mocks.NewMockManagement(gomock.NewController(t))
+
+		var probeGUID string
+
+		management.EXPECT().
+			SetupWsmanClient(context.Background(), gomock.Any(), false, true).
+			DoAndReturn(func(_ context.Context, probe entity.Device, _, _ bool) (wsmanAPI.Management, error) {
+				require.NotEmpty(t, probe.GUID, "the probe client needs its own cache key")
+				require.Equal(t, "10.0.0.5", probe.Hostname)
+				require.Equal(t, "admin", probe.Username)
+				require.Empty(t, probe.MPSUsername, "the lookup must go to the hostname, not through CIRA")
+				probeGUID = probe.GUID
+
+				return client, nil
+			})
+		client.EXPECT().GetUUID().Return(amtUUID, nil)
+		management.EXPECT().
+			DestroyWsmanClient(gomock.Any()).
+			Do(func(d dto.Device) { require.Equal(t, probeGUID, d.GUID, "the probe client must be evicted") })
+		repo.EXPECT().
+			Insert(context.Background(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, d *entity.Device) (string, error) {
+				require.Equal(t, strings.ToLower(amtUUID), d.GUID)
+				require.Equal(t, "mpsuser", d.MPSUsername, "the stored record keeps the MPS username")
+
+				return "", nil
+			})
+		repo.EXPECT().
+			GetByID(context.Background(), strings.ToLower(amtUUID), "tenant-id-456").
+			Return(&entity.Device{GUID: strings.ToLower(amtUUID), TenantID: "tenant-id-456"}, nil)
+
+		device := incoming()
+		device.MPSUsername = "mpsuser"
+
+		got, err := useCase.Insert(context.Background(), device)
+		require.NoError(t, err)
+		require.Equal(t, strings.ToLower(amtUUID), got.GUID)
+	})
+
+	t.Run("fails without writing when the device cannot be reached", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, _, management := devicesTest(t)
+		client := mocks.NewMockManagement(gomock.NewController(t))
+
+		management.EXPECT().SetupWsmanClient(context.Background(), gomock.Any(), false, true).Return(client, nil)
+		client.EXPECT().GetUUID().Return("", &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded})
+		management.EXPECT().DestroyWsmanClient(gomock.Any())
+
+		_, err := useCase.Insert(context.Background(), incoming())
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+		require.Contains(t, validationErr.Console.FriendlyMessage(), "10.0.0.5")
+		require.Contains(t, validationErr.Console.FriendlyMessage(), "could not be reached")
+		require.NotContains(t, validationErr.Console.FriendlyMessage(), "i/o timeout")
+	})
+
+	t.Run("gives a CIRA device the lookup reason, not the request for its guid", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, _, management := devicesTest(t)
+		client := mocks.NewMockManagement(gomock.NewController(t))
+
+		management.EXPECT().SetupWsmanClient(context.Background(), gomock.Any(), false, true).Return(client, nil)
+		client.EXPECT().GetUUID().Return("", &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded})
+		management.EXPECT().DestroyWsmanClient(gomock.Any())
+
+		in := incoming()
+		in.MPSUsername = "admin"
+
+		_, err := useCase.Insert(context.Background(), in)
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+		require.Contains(t, validationErr.Console.FriendlyMessage(), "could not be reached")
+		require.NotContains(t, validationErr.Console.FriendlyMessage(), "Add the device with its guid")
+	})
+
+	t.Run("gives up when the device does not answer in time", func(t *testing.T) {
+		t.Parallel()
+
+		mockCtl := gomock.NewController(t)
+		repo := mocks.NewMockDeviceManagementRepository(mockCtl)
+		management := mocks.NewMockWSMAN(mockCtl)
+		management.EXPECT().Worker().Return().AnyTimes()
+
+		useCase := devices.New(repo, management, mocks.NewMockRedirection(mockCtl), logger.New("error"), mocks.MockCrypto{},
+			devices.WithGUIDLookupTimeout(20*time.Millisecond))
+
+		release := make(chan struct{})
+		evicted := make(chan struct{})
+
+		management.EXPECT().
+			SetupWsmanClient(context.Background(), gomock.Any(), false, true).
+			DoAndReturn(func(context.Context, entity.Device, bool, bool) (wsmanAPI.Management, error) {
+				<-release
+
+				return nil, errors.New("too late")
+			})
+		management.EXPECT().DestroyWsmanClient(gomock.Any()).Do(func(dto.Device) { close(evicted) })
+
+		_, err := useCase.Insert(context.Background(), incoming())
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+		require.Contains(t, validationErr.Console.FriendlyMessage(), "could not be reached")
+
+		// The abandoned lookup still evicts its probe client when it ends.
+		close(release)
+		<-evicted
+	})
+
+	t.Run("fails when the client cannot be created", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, _, management := devicesTest(t)
+
+		management.EXPECT().
+			SetupWsmanClient(context.Background(), gomock.Any(), false, true).
+			Return(nil, errors.New("tls handshake failed"))
+		management.EXPECT().DestroyWsmanClient(gomock.Any())
+
+		_, err := useCase.Insert(context.Background(), incoming())
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+	})
+
+	t.Run("rejects an empty AMT UUID", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, _, management := devicesTest(t)
+		client := mocks.NewMockManagement(gomock.NewController(t))
+
+		management.EXPECT().SetupWsmanClient(context.Background(), gomock.Any(), false, true).Return(client, nil)
+		client.EXPECT().GetUUID().Return("  ", nil)
+		management.EXPECT().DestroyWsmanClient(gomock.Any())
+
+		_, err := useCase.Insert(context.Background(), incoming())
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+	})
+
+	t.Run("requires hostname and credentials before probing", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, _, _ := devicesTest(t)
+
+		_, err := useCase.Insert(context.Background(), &dto.Device{TenantID: "tenant-id-456", Hostname: "10.0.0.5", TestConnection: true})
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+		require.Contains(t, validationErr.Console.FriendlyMessage(), "guid was omitted")
+	})
+
+	t.Run("a client-supplied guid is used as-is", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().
+			Insert(context.Background(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, d *entity.Device) (string, error) {
+				require.Equal(t, "device-guid-123", d.GUID)
+
+				return "", nil
+			})
+		repo.EXPECT().
+			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
+			Return(&entity.Device{GUID: "device-guid-123", TenantID: "tenant-id-456"}, nil)
+
+		d := incoming()
+		d.GUID = "device-guid-123"
+
+		_, err := useCase.Insert(context.Background(), d)
+		require.NoError(t, err)
+	})
 }

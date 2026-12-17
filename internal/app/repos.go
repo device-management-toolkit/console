@@ -10,6 +10,7 @@ import (
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/usecase"
 	mongodb "github.com/device-management-toolkit/console/internal/usecase/nosqldb/mongo"
+	"github.com/device-management-toolkit/console/internal/usecase/sqldb"
 	"github.com/device-management-toolkit/console/pkg/db"
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
@@ -63,7 +64,7 @@ func buildPostgresRepos(cfg *config.Config, log logger.Interface) (*usecase.Repo
 		return nil, fmt.Errorf("app.buildPostgresRepos: %w", err)
 	}
 
-	return usecase.NewSQLRepos(database, log), nil
+	return newSQLRepos(database, log)
 }
 
 func buildSQLiteRepos(cfg *config.Config, log logger.Interface) (*usecase.Repos, error) {
@@ -72,6 +73,16 @@ func buildSQLiteRepos(cfg *config.Config, log logger.Interface) (*usecase.Repos,
 	database, err := db.New("", sql.Open, db.MaxPoolSize(cfg.PoolMax), db.EnableForeignKeys(true))
 	if err != nil {
 		return nil, fmt.Errorf("app.buildSQLiteRepos: %w", err)
+	}
+
+	return newSQLRepos(database, log)
+}
+
+// newSQLRepos fills missing device ids, then builds the repo bundle. A failed
+// backfill does not stop startup: it runs again on the next start.
+func newSQLRepos(database *db.SQL, log logger.Interface) (*usecase.Repos, error) {
+	if err := sqldb.BackfillDeviceIDs(context.Background(), database, log); err != nil {
+		log.Error("device id backfill failed, will retry on next start: " + err.Error())
 	}
 
 	return usecase.NewSQLRepos(database, log), nil
