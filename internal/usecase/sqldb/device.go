@@ -75,7 +75,7 @@ func (r *DeviceRepo) GetCount(_ context.Context, tenantID string) (int, error) {
 }
 
 // Get -.
-func (r *DeviceRepo) Get(_ context.Context, top, skip int, tenantID string) ([]entity.Device, error) {
+func (r *DeviceRepo) Get(_ context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
 	const defaultTop = 100
 
 	if top == 0 {
@@ -116,7 +116,7 @@ func (r *DeviceRepo) Get(_ context.Context, top, skip int, tenantID string) ([]e
 		From("devices").
 		Where("tenantid = ?", tenantID).
 		Where(liveWhere).
-		OrderBy("guid").
+		OrderBy(deviceOrderByClauses(orderBy)...).
 		Limit(limitedTop).
 		Offset(limitedSkip).
 		ToSql()
@@ -151,14 +151,37 @@ func (r *DeviceRepo) Get(_ context.Context, top, skip int, tenantID string) ([]e
 	return devices, nil
 }
 
+// deviceOrderByClauses turns a device sort order into ORDER BY terms. The
+// column comes from entity.DeviceOrderBy.Column, an allowlist, so request text
+// never reaches the query. Host names sort case-insensitively, and guid breaks
+// ties so paging stays stable. LOWER folds only ASCII letters on SQLite (as
+// $toLower does on MongoDB); PostgreSQL folds by its locale, so names with
+// other letters may order differently between backends.
+func deviceOrderByClauses(orderBy entity.DeviceOrderBy) []string {
+	expr := orderBy.Column()
+	if expr == string(entity.DeviceSortHostname) {
+		expr = "LOWER(" + expr + ")"
+	}
+
+	if orderBy.Descending {
+		expr += " DESC"
+	}
+
+	if orderBy.TieBreak() {
+		return []string{expr, string(entity.DeviceSortGUID)}
+	}
+
+	return []string{expr}
+}
+
 // GetActivated returns managed devices: anything not left in Discovered.
-func (r *DeviceRepo) GetActivated(_ context.Context, top, skip int, tenantID string) ([]entity.Device, error) {
-	return r.getFiltered("GetActivated", activatedWhere, nil, top, skip, tenantID)
+func (r *DeviceRepo) GetActivated(_ context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
+	return r.getFiltered("GetActivated", activatedWhere, nil, top, skip, orderBy, tenantID)
 }
 
 // GetDiscovered returns devices found by discovery that have not been moved to Managed.
-func (r *DeviceRepo) GetDiscovered(_ context.Context, top, skip int, tenantID string) ([]entity.Device, error) {
-	return r.getFiltered("GetDiscovered", discoveredWhere, []any{true}, top, skip, tenantID)
+func (r *DeviceRepo) GetDiscovered(_ context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
+	return r.getFiltered("GetDiscovered", discoveredWhere, []any{true}, top, skip, orderBy, tenantID)
 }
 
 // GetDeviceStateCounts returns the number of activated and discovered devices for a tenant.
@@ -176,8 +199,8 @@ func (r *DeviceRepo) GetDeviceStateCounts(_ context.Context, tenantID string) (a
 	return activated, discovered, nil
 }
 
-// getFiltered runs a paginated device query constrained by an extra WHERE clause.
-func (r *DeviceRepo) getFiltered(op, whereClause string, whereArgs []any, top, skip int, tenantID string) ([]entity.Device, error) {
+// getFiltered runs a paginated, ordered device query constrained by an extra WHERE clause.
+func (r *DeviceRepo) getFiltered(op, whereClause string, whereArgs []any, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
 	const defaultTop = 100
 
 	limitedTop := uint64(defaultTop)
@@ -213,7 +236,7 @@ func (r *DeviceRepo) getFiltered(op, whereClause string, whereArgs []any, top, s
 		Where("tenantid = ?", tenantID).
 		Where(liveWhere).
 		Where(whereClause, whereArgs...).
-		OrderBy("guid").
+		OrderBy(deviceOrderByClauses(orderBy)...).
 		Limit(limitedTop).
 		Offset(limitedSkip).
 		ToSql()
@@ -455,7 +478,7 @@ func (r *DeviceRepo) GetDistinctTags(_ context.Context, tenantID string) ([]stri
 	return tags, nil
 }
 
-func (r *DeviceRepo) GetByTags(_ context.Context, tags []string, method string, limit, offset int, tenantID string) ([]entity.Device, error) {
+func (r *DeviceRepo) GetByTags(_ context.Context, tags []string, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error) {
 	builder := r.Builder.
 		Select("guid",
 			"hostname",
@@ -504,7 +527,7 @@ func (r *DeviceRepo) GetByTags(_ context.Context, tags []string, method string, 
 		limitedOffset = uint64(offset)
 	}
 
-	sqlQuery, args, err := builder.OrderBy("guid").
+	sqlQuery, args, err := builder.OrderBy(deviceOrderByClauses(orderBy)...).
 		Limit(limitedLimit).
 		Offset(limitedOffset).
 		ToSql()

@@ -98,6 +98,7 @@ func (f *FuegoAdapter) registerDeviceQueryRoutes() {
 		fuego.OptionQueryInt("$top", "Number of records to return"),
 		fuego.OptionQueryInt("$skip", "Number of records to skip"),
 		fuego.OptionQueryBool("$count", "Include total count"),
+		fuego.OptionQuery("$orderby", "Sort order: hostname, guid or connectionStatus, optionally followed by asc or desc (default guid asc). Host names sort case-insensitively; SQLite and MongoDB fold only ASCII letters, PostgreSQL follows its locale"),
 		fuego.OptionQuery("tags", "Comma-separated list of tags to filter devices"),
 		fuego.OptionQuery("method", "Method to filter tags (any/all)"),
 		fuego.OptionQuery("hostname", "Filter devices by host name"),

@@ -3483,6 +3483,481 @@
 					"response": []
 				},
 				{
+					"name": "Create Device for ordering (bravo-sort)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 201\", function () {",
+									"    pm.response.to.have.status(201);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							]
+						},
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"guid\": \"0f0e0000-0000-4000-8000-000000000001\",\n    \"hostname\": \"bravo-sort\",\n    \"tags\": [\n        \"orderby-probe\"\n    ],\n    \"mpsusername\": \"admin\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Create Device for ordering (alpha-sort)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 201\", function () {",
+									"    pm.response.to.have.status(201);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							]
+						},
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"guid\": \"0f0e0000-0000-4000-8000-000000000002\",\n    \"hostname\": \"alpha-sort\",\n    \"tags\": [\n        \"orderby-probe\"\n    ],\n    \"mpsusername\": \"admin\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Create Device for ordering (Alpha-sort)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 201\", function () {",
+									"    pm.response.to.have.status(201);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							]
+						},
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"guid\": \"0f0e0000-0000-4000-8000-000000000003\",\n    \"hostname\": \"Alpha-sort\",\n    \"tags\": [\n        \"orderby-probe\"\n    ],\n    \"mpsusername\": \"admin\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Devices ordered by host name ascending",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Devices come back in the requested order\", function () {",
+									"    const body = pm.response.json();",
+									"    const items = Array.isArray(body) ? body : body.data;",
+									"    pm.expect(items.map(function (d) { return d.guid; })).to.eql([\"0f0e0000-0000-4000-8000-000000000002\", \"0f0e0000-0000-4000-8000-000000000003\", \"0f0e0000-0000-4000-8000-000000000001\"]);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices?tags=orderby-probe&$orderby=hostname%20asc",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							],
+							"query": [
+								{
+									"key": "tags",
+									"value": "orderby-probe"
+								},
+								{
+									"key": "$orderby",
+									"value": "hostname%20asc"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Devices ordered by host name descending",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Devices come back in the requested order\", function () {",
+									"    const body = pm.response.json();",
+									"    const items = Array.isArray(body) ? body : body.data;",
+									"    pm.expect(items.map(function (d) { return d.guid; })).to.eql([\"0f0e0000-0000-4000-8000-000000000001\", \"0f0e0000-0000-4000-8000-000000000002\", \"0f0e0000-0000-4000-8000-000000000003\"]);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices?tags=orderby-probe&$orderby=hostname%20desc",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							],
+							"query": [
+								{
+									"key": "tags",
+									"value": "orderby-probe"
+								},
+								{
+									"key": "$orderby",
+									"value": "hostname%20desc"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Devices ordered by host name, second page",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Devices come back in the requested order\", function () {",
+									"    const body = pm.response.json();",
+									"    const items = Array.isArray(body) ? body : body.data;",
+									"    pm.expect(items.map(function (d) { return d.guid; })).to.eql([\"0f0e0000-0000-4000-8000-000000000003\"]);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices?tags=orderby-probe&$orderby=hostname&$top=1&$skip=1",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							],
+							"query": [
+								{
+									"key": "tags",
+									"value": "orderby-probe"
+								},
+								{
+									"key": "$orderby",
+									"value": "hostname"
+								},
+								{
+									"key": "$top",
+									"value": "1"
+								},
+								{
+									"key": "$skip",
+									"value": "1"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Devices ordered by guid descending",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Devices come back in the requested order\", function () {",
+									"    const body = pm.response.json();",
+									"    const items = Array.isArray(body) ? body : body.data;",
+									"    pm.expect(items.map(function (d) { return d.guid; })).to.eql([\"0f0e0000-0000-4000-8000-000000000003\", \"0f0e0000-0000-4000-8000-000000000002\", \"0f0e0000-0000-4000-8000-000000000001\"]);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices?tags=orderby-probe&$orderby=guid%20desc",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							],
+							"query": [
+								{
+									"key": "tags",
+									"value": "orderby-probe"
+								},
+								{
+									"key": "$orderby",
+									"value": "guid%20desc"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Devices with an invalid $orderby",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 400\", function () {",
+									"    pm.response.to.have.status(400);",
+									"});",
+									"",
+									"pm.test(\"Error names $orderby\", function () {",
+									"    pm.expect(pm.response.text()).to.include(\"$orderby\");",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices?$orderby=password",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							],
+							"query": [
+								{
+									"key": "$orderby",
+									"value": "password"
+								}
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Delete Device used for ordering (bravo-sort)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 204\", function () {",
+									"    pm.response.to.have.status(204);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices/0f0e0000-0000-4000-8000-000000000001",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices",
+								"0f0e0000-0000-4000-8000-000000000001"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Delete Device used for ordering (alpha-sort)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 204\", function () {",
+									"    pm.response.to.have.status(204);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices/0f0e0000-0000-4000-8000-000000000002",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices",
+								"0f0e0000-0000-4000-8000-000000000002"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Delete Device used for ordering (Alpha-sort)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 204\", function () {",
+									"    pm.response.to.have.status(204);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices/0f0e0000-0000-4000-8000-000000000003",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices",
+								"0f0e0000-0000-4000-8000-000000000003"
+							]
+						}
+					},
+					"response": []
+				},
+				{
 					"name": "Device with an invalid GUID",
 					"event": [
 						{
@@ -4050,6 +4525,62 @@
 								"api",
 								"v1",
 								"devices"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Tenant A host name order is scoped",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test(\"Every device belongs to tenant A\", function () {",
+									"    const body = pm.response.json();",
+									"    const items = Array.isArray(body) ? body : (body.data || []);",
+									"    items.forEach(function (device) {",
+									"        pm.expect(device.tenantId).to.eql(pm.variables.get('tenantA'));",
+									"    });",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "x-tenant-id",
+								"value": "{{tenantA}}"
+							}
+						],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices?$orderby=hostname",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices"
+							],
+							"query": [
+								{
+									"key": "$orderby",
+									"value": "hostname"
+								}
 							]
 						}
 					},

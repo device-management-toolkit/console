@@ -17,6 +17,7 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi/middleware"
+	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/mocks"
 	"github.com/device-management-toolkit/console/internal/repoerrors"
@@ -125,7 +126,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().Get(context.Background(), 25, 0, "").Return([]dto.Device{{
+				device.EXPECT().Get(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return([]dto.Device{{
 					GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname",
 				}}, nil)
 			},
@@ -137,7 +138,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices?activated=true",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().GetActivated(context.Background(), 25, 0, "").Return([]dto.Device{{
+				device.EXPECT().GetActivated(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return([]dto.Device{{
 					GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname",
 				}}, nil)
 			},
@@ -149,7 +150,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices?discovered=true",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().GetDiscovered(context.Background(), 25, 0, "").Return([]dto.Device{{
+				device.EXPECT().GetDiscovered(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return([]dto.Device{{
 					GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname",
 				}}, nil)
 			},
@@ -157,11 +158,65 @@ func TestDevicesRoutes(t *testing.T) {
 			expectedCode: http.StatusOK,
 		},
 		{
+			name:   "get all devices - ordered by hostname desc",
+			method: http.MethodGet,
+			url:    "/api/v1/devices?$orderby=hostname%20desc",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().Get(context.Background(), 25, 0, entity.DeviceOrderBy{Field: entity.DeviceSortHostname, Descending: true}, "").Return([]dto.Device{{GUID: "guid", Hostname: "hostname"}}, nil)
+			},
+			response:     []dto.Device{{GUID: "guid", Hostname: "hostname"}},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "get activated devices - ordered by connection status",
+			method: http.MethodGet,
+			url:    "/api/v1/devices?activated=true&$orderby=connectionStatus",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().GetActivated(context.Background(), 25, 0, entity.DeviceOrderBy{Field: entity.DeviceSortConnectionStatus}, "").Return([]dto.Device{{GUID: "guid", Hostname: "hostname"}}, nil)
+			},
+			response:     []dto.Device{{GUID: "guid", Hostname: "hostname"}},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "get discovered devices - ordered by guid desc",
+			method: http.MethodGet,
+			url:    "/api/v1/devices?discovered=true&$orderby=guid%20desc",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().GetDiscovered(context.Background(), 25, 0, entity.DeviceOrderBy{Field: entity.DeviceSortGUID, Descending: true}, "").Return([]dto.Device{{GUID: "guid", Hostname: "hostname"}}, nil)
+			},
+			response:     []dto.Device{{GUID: "guid", Hostname: "hostname"}},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "get devices by tags - ordered by hostname",
+			method: http.MethodGet,
+			url:    "/api/v1/devices?tags=lab&$orderby=hostname%20asc",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().GetByTags(context.Background(), "lab", "", 25, 0, entity.DeviceOrderBy{Field: entity.DeviceSortHostname}, "").Return([]dto.Device{{GUID: "guid", Hostname: "hostname"}}, nil)
+			},
+			response:     []dto.Device{{GUID: "guid", Hostname: "hostname"}},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:         "get all devices - invalid $orderby field",
+			method:       http.MethodGet,
+			url:          "/api/v1/devices?$orderby=password",
+			mock:         func(_ *mocks.MockDeviceManagementFeature) {},
+			expectedCode: http.StatusBadRequest,
+		},
+		{
+			name:         "get all devices - invalid $orderby direction",
+			method:       http.MethodGet,
+			url:          "/api/v1/devices?$orderby=hostname%20sideways",
+			mock:         func(_ *mocks.MockDeviceManagementFeature) {},
+			expectedCode: http.StatusBadRequest,
+		},
+		{
 			name:   "get activated devices - failed",
 			method: http.MethodGet,
 			url:    "/api/v1/devices?activated=true",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().GetActivated(context.Background(), 25, 0, "").Return(nil, devices.ErrDatabase)
+				device.EXPECT().GetActivated(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return(nil, devices.ErrDatabase)
 			},
 			response:     devices.ErrDatabase,
 			expectedCode: http.StatusBadRequest,
@@ -171,7 +226,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices?$top=10&$skip=1&$count=true",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().Get(context.Background(), 10, 1, "").Return([]dto.Device{{
+				device.EXPECT().Get(context.Background(), 10, 1, entity.DeviceOrderBy{}, "").Return([]dto.Device{{
 					GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname",
 				}}, nil)
 				device.EXPECT().GetCount(context.Background(), "").Return(1, nil)
@@ -206,7 +261,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().Get(context.Background(), 25, 0, "").Return(nil, devices.ErrDatabase)
+				device.EXPECT().Get(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return(nil, devices.ErrDatabase)
 			},
 			response:     devices.ErrDatabase,
 			expectedCode: http.StatusBadRequest,
@@ -671,7 +726,7 @@ func TestDevicesUpdateEchoedListResponseOmitsPasswordProperties(t *testing.T) {
 	devicesFeature, engine := devicesTest(t)
 
 	devicesFeature.EXPECT().
-		Get(context.Background(), 25, 0, "").
+		Get(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").
 		Return([]dto.Device{stored}, nil)
 
 	listReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/devices", http.NoBody)

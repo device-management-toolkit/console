@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/mocks"
 	"github.com/device-management-toolkit/console/pkg/logger"
@@ -110,7 +111,7 @@ func TestExportDevices_Success(t *testing.T) {
 	}
 
 	device.EXPECT().
-		Get(gomock.Any(), maxExportRecords, 0, "").
+		Get(gomock.Any(), maxExportRecords, 0, entity.DeviceOrderBy{}, "").
 		Return([]dto.Device{meDevice, nonMEDevice}, nil)
 
 	w := httptest.NewRecorder()
@@ -329,7 +330,7 @@ func TestExportDevices_DatabaseError(t *testing.T) {
 	device, engine := exportTestHarness(t)
 
 	device.EXPECT().
-		Get(gomock.Any(), maxExportRecords, 0, "").
+		Get(gomock.Any(), maxExportRecords, 0, entity.DeviceOrderBy{}, "").
 		Return(nil, assertErr{})
 
 	w := httptest.NewRecorder()

@@ -264,7 +264,7 @@ func TestDeviceRepo_Get(t *testing.T) {
 			mockLog := mocks.NewMockLogger(nil)
 			repo := sqldb.NewDeviceRepo(sqlConfig, mockLog)
 
-			devices, err := repo.Get(context.Background(), tc.top, tc.skip, tc.tenantID)
+			devices, err := repo.Get(context.Background(), tc.top, tc.skip, entity.DeviceOrderBy{}, tc.tenantID)
 
 			checkDeviceError(t, err, tc.err)
 
@@ -577,11 +577,13 @@ func TestDeviceRepo_IdentityColumnsRoundTrip(t *testing.T) {
 	require.Equal(t, got, byGUID)
 
 	queries := []func() ([]entity.Device, error){
-		func() ([]entity.Device, error) { return repo.Get(ctx, 10, 0, want.TenantID) },
-		func() ([]entity.Device, error) { return repo.GetActivated(ctx, 10, 0, want.TenantID) },
+		func() ([]entity.Device, error) { return repo.Get(ctx, 10, 0, entity.DeviceOrderBy{}, want.TenantID) },
+		func() ([]entity.Device, error) {
+			return repo.GetActivated(ctx, 10, 0, entity.DeviceOrderBy{}, want.TenantID)
+		},
 		func() ([]entity.Device, error) { return repo.GetByColumn(ctx, "guid", want.GUID, want.TenantID) },
 		func() ([]entity.Device, error) {
-			return repo.GetByTags(ctx, []string{"identity"}, "any", 10, 0, want.TenantID)
+			return repo.GetByTags(ctx, []string{"identity"}, "any", 10, 0, entity.DeviceOrderBy{}, want.TenantID)
 		},
 	}
 	for _, query := range queries {
@@ -602,7 +604,7 @@ func TestDeviceRepo_IdentityColumnsRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, updated)
 
-	rows, err := repo.GetDiscovered(ctx, 10, 0, want.TenantID)
+	rows, err := repo.GetDiscovered(ctx, 10, 0, entity.DeviceOrderBy{}, want.TenantID)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, *got, rows[0])
@@ -929,7 +931,7 @@ func TestDeviceRepo_GetByTags(t *testing.T) {
 
 			repo := sqldb.NewDeviceRepo(sqlConfig, mocks.NewMockLogger(nil))
 
-			devices, err := repo.GetByTags(context.Background(), tc.tags, tc.method, tc.limit, tc.offset, tc.tenantID)
+			devices, err := repo.GetByTags(context.Background(), tc.tags, tc.method, tc.limit, tc.offset, entity.DeviceOrderBy{}, tc.tenantID)
 
 			if (err != nil) != tc.expectError {
 				t.Errorf("Expected error status %v, got %v", tc.expectError, err != nil)
@@ -1710,7 +1712,7 @@ func TestDeviceRepo_GetActivated(t *testing.T) {
 
 	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
 
-	result, err := repo.GetActivated(context.Background(), 0, 0, "tenant1")
+	result, err := repo.GetActivated(context.Background(), 0, 0, entity.DeviceOrderBy{}, "tenant1")
 	require.NoError(t, err)
 
 	guids := make([]string, len(result))
@@ -1748,7 +1750,7 @@ func TestDeviceRepo_GetDiscovered(t *testing.T) {
 
 	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
 
-	result, err := repo.GetDiscovered(context.Background(), 0, 0, "tenant1")
+	result, err := repo.GetDiscovered(context.Background(), 0, 0, entity.DeviceOrderBy{}, "tenant1")
 	require.NoError(t, err)
 	require.Len(t, result, 5)
 
@@ -1807,6 +1809,117 @@ func TestDeviceRepo_GetDeviceStateCounts_Error(t *testing.T) {
 	var dbErr repoerrors.DatabaseError
 
 	assert.True(t, errors.As(err, &dbErr))
+}
+
+// seedSortable inserts a managed device row with the fields the device list sorts on.
+func seedSortable(t *testing.T, dbConn *sql.DB, guid, hostname string, connected bool, tags string) {
+	t.Helper()
+
+	_, err := dbConn.ExecContext(context.Background(),
+		`INSERT INTO devices (guid, tenantid, hostname, connectionstatus, tags, deviceinfo, discovered) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		guid, "tenant1", hostname, connected, tags, "{}", false)
+	require.NoError(t, err)
+}
+
+func deviceGUIDs(devices []entity.Device) []string {
+	guids := make([]string, len(devices))
+	for i := range devices {
+		guids[i] = devices[i].GUID
+	}
+
+	return guids
+}
+
+func TestDeviceRepo_OrderBy(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+	// Subtests run in parallel against this one database: keep a single
+	// connection (each new :memory: connection is an empty database) and
+	// close it only after they finish.
+	dbConn.SetMaxOpenConns(1)
+	t.Cleanup(func() { dbConn.Close() })
+
+	// Seeded out of guid order so a missing guid tie-break shows, and with
+	// "Delta" capitalized so a case-sensitive sort would put it first.
+	seedSortable(t, dbConn, "g1", "bravo", true, "lab")
+	seedSortable(t, dbConn, "g4", "alpha", true, "lab")
+	seedSortable(t, dbConn, "g3", "charlie", true, "lab")
+	seedSortable(t, dbConn, "g2", "Alpha", false, "lab")
+	seedSortable(t, dbConn, "g5", "Delta", false, "lab")
+	seedSortable(t, dbConn, "g-deleted", "aardvark", false, "lab")
+	_, err := dbConn.ExecContext(context.Background(), `UPDATE devices SET isdeleted = true WHERE guid = ?`, "g-deleted")
+	require.NoError(t, err)
+
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+	ctx := context.Background()
+
+	hostnameAsc := entity.DeviceOrderBy{Field: entity.DeviceSortHostname}
+	hostnameDesc := entity.DeviceOrderBy{Field: entity.DeviceSortHostname, Descending: true}
+	statusDesc := entity.DeviceOrderBy{Field: entity.DeviceSortConnectionStatus, Descending: true}
+
+	tests := []struct {
+		name string
+		get  func() ([]entity.Device, error)
+		want []string
+	}{
+		{"default is guid ascending", func() ([]entity.Device, error) {
+			return repo.Get(ctx, 0, 0, entity.DeviceOrderBy{}, "tenant1")
+		}, []string{"g1", "g2", "g3", "g4", "g5"}},
+		{"guid descending", func() ([]entity.Device, error) {
+			return repo.Get(ctx, 0, 0, entity.DeviceOrderBy{Field: entity.DeviceSortGUID, Descending: true}, "tenant1")
+		}, []string{"g5", "g4", "g3", "g2", "g1"}},
+		// Alpha and alpha tie case-insensitively; guid breaks the tie, and Delta sorts after charlie.
+		{"hostname ascending ignores case", func() ([]entity.Device, error) {
+			return repo.Get(ctx, 0, 0, hostnameAsc, "tenant1")
+		}, []string{"g2", "g4", "g1", "g3", "g5"}},
+		{"hostname descending keeps guid tie-break ascending", func() ([]entity.Device, error) {
+			return repo.Get(ctx, 0, 0, hostnameDesc, "tenant1")
+		}, []string{"g5", "g3", "g1", "g2", "g4"}},
+		{"connection status descending", func() ([]entity.Device, error) {
+			return repo.Get(ctx, 0, 0, statusDesc, "tenant1")
+		}, []string{"g1", "g3", "g4", "g2", "g5"}},
+		{"order applies before paging", func() ([]entity.Device, error) {
+			return repo.Get(ctx, 2, 1, hostnameAsc, "tenant1")
+		}, []string{"g4", "g1"}},
+		{"activated list is ordered", func() ([]entity.Device, error) {
+			return repo.GetActivated(ctx, 0, 0, hostnameDesc, "tenant1")
+		}, []string{"g5", "g3", "g1", "g2", "g4"}},
+		{"tag list is ordered", func() ([]entity.Device, error) {
+			return repo.GetByTags(ctx, []string{"lab"}, "OR", 10, 0, hostnameAsc, "tenant1")
+		}, []string{"g2", "g4", "g1", "g3", "g5"}},
+		{"tag AND list is ordered", func() ([]entity.Device, error) {
+			return repo.GetByTags(ctx, []string{"lab"}, "AND", 10, 0, statusDesc, "tenant1")
+		}, []string{"g1", "g3", "g4", "g2", "g5"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := tc.get()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, deviceGUIDs(got))
+		})
+	}
+}
+
+func TestDeviceRepo_GetDiscovered_OrderBy(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+	defer dbConn.Close()
+
+	seedSortable(t, dbConn, "g1", "bravo", false, "")
+	seedSortable(t, dbConn, "g2", "alpha", false, "")
+	_, err := dbConn.ExecContext(context.Background(), `UPDATE devices SET discovered = true`)
+	require.NoError(t, err)
+
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+
+	got, err := repo.GetDiscovered(context.Background(), 0, 0, entity.DeviceOrderBy{Field: entity.DeviceSortHostname}, "tenant1")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"g2", "g1"}, deviceGUIDs(got))
 }
 
 // TestDeviceRepo_SoftDelete: a flagged row disappears from every read, cannot
@@ -1872,10 +1985,12 @@ func TestDeviceRepo_SoftDelete(t *testing.T) {
 	require.Equal(t, 0, discovered)
 
 	onlyLive := []func() ([]entity.Device, error){
-		func() ([]entity.Device, error) { return repo.Get(ctx, 10, 0, "tenant1") },
-		func() ([]entity.Device, error) { return repo.GetActivated(ctx, 10, 0, "tenant1") },
+		func() ([]entity.Device, error) { return repo.Get(ctx, 10, 0, entity.DeviceOrderBy{}, "tenant1") },
 		func() ([]entity.Device, error) {
-			return repo.GetByTags(ctx, []string{"shared"}, "any", 10, 0, "tenant1")
+			return repo.GetActivated(ctx, 10, 0, entity.DeviceOrderBy{}, "tenant1")
+		},
+		func() ([]entity.Device, error) {
+			return repo.GetByTags(ctx, []string{"shared"}, "any", 10, 0, entity.DeviceOrderBy{}, "tenant1")
 		},
 	}
 	for _, query := range onlyLive {

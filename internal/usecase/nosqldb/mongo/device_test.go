@@ -263,7 +263,7 @@ func TestDeviceRepo_Get(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.Get(context.Background(), 10, 0, "t1")
+	rows, err := repo.Get(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 }
@@ -280,7 +280,7 @@ func TestDeviceRepo_GetActivated(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetActivated(context.Background(), 10, 0, "t1")
+	rows, err := repo.GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "g1", rows[0].GUID)
@@ -298,7 +298,7 @@ func TestDeviceRepo_GetDiscovered(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetDiscovered(context.Background(), 10, 0, "t1")
+	rows, err := repo.GetDiscovered(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "g2", rows[0].GUID)
@@ -330,7 +330,7 @@ func TestDeviceRepo_GetActivated_InvalidTenant(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetActivated(context.Background(), 10, 0, "bad tenant!")
+	rows, err := repo.GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "bad tenant!")
 	require.NoError(t, err)
 	require.Empty(t, rows)
 }
@@ -390,7 +390,7 @@ func TestDeviceRepo_GetByTags_OR(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetByTags(context.Background(), []string{"lab"}, "OR", 10, 0, "t1")
+	rows, err := repo.GetByTags(context.Background(), []string{"lab"}, "OR", 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "g1", rows[0].GUID)
@@ -410,7 +410,7 @@ func TestDeviceRepo_GetByTags_AND(t *testing.T) {
 
 	repo := mongo.NewDeviceRepo(db)
 
-	rows, err := repo.GetByTags(context.Background(), []string{"lab", "gpu"}, "AND", 10, 0, "t1")
+	rows, err := repo.GetByTags(context.Background(), []string{"lab", "gpu"}, "AND", 10, 0, entity.DeviceOrderBy{}, "t1")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 }
@@ -512,6 +512,36 @@ func TestDeviceRepo_Delete_NoMatch(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestDeviceRepo_Get_OrderByHostname(t *testing.T) {
+	t.Parallel()
+
+	db, md, commands := newMonitoredDB(t)
+
+	// An aggregate reply has the same cursor shape as a find reply.
+	md.AddResponses(findResponse(
+		"testdb."+mongo.CollectionDevices,
+		bson.D{{Key: "guid", Value: "g2"}, {Key: "hostname", Value: "alpha"}, {Key: "tenantid", Value: "t1"}},
+		bson.D{{Key: "guid", Value: "g1"}, {Key: "hostname", Value: "Bravo"}, {Key: "tenantid", Value: "t1"}},
+	))
+
+	repo := mongo.NewDeviceRepo(db)
+
+	rows, err := repo.Get(context.Background(), 10, 0, entity.DeviceOrderBy{Field: entity.DeviceSortHostname}, "t1")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, "alpha", rows[0].Hostname)
+
+	command, found := commands.byName("aggregate")
+	require.True(t, found)
+
+	pipeline, err := command.Lookup("pipeline").Array().Values()
+	require.NoError(t, err)
+	require.NotEmpty(t, pipeline)
+	filter := pipeline[0].Document().Lookup("$match").Document()
+	require.Equal(t, "t1", filter.Lookup("tenantid").StringValue())
+	require.Equal(t, `{"$ne": true}`, filter.Lookup("isdeleted").Document().String())
+}
+
 // updateFilterKeys extracts the key set of the query document from a captured
 // `update` command (shape: {update, updates:[{q:{...}, u:{...}}]}).
 func updateFilterKeys(t *testing.T, cmd bson.Raw) map[string]struct{} {
@@ -591,17 +621,17 @@ func TestDeviceRepo_Reads_HideSoftDeleted(t *testing.T) {
 
 	filtered := map[string]func(repo *mongo.DeviceRepo) error{
 		"Get": func(repo *mongo.DeviceRepo) error {
-			_, err := repo.Get(context.Background(), 10, 0, "t1")
+			_, err := repo.Get(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
 
 			return err
 		},
 		"GetActivated": func(repo *mongo.DeviceRepo) error {
-			_, err := repo.GetActivated(context.Background(), 10, 0, "t1")
+			_, err := repo.GetActivated(context.Background(), 10, 0, entity.DeviceOrderBy{}, "t1")
 
 			return err
 		},
 		"GetByTags": func(repo *mongo.DeviceRepo) error {
-			_, err := repo.GetByTags(context.Background(), []string{"lab"}, "any", 10, 0, "t1")
+			_, err := repo.GetByTags(context.Background(), []string{"lab"}, "any", 10, 0, entity.DeviceOrderBy{}, "t1")
 
 			return err
 		},
