@@ -107,10 +107,10 @@ func deviceRequestBody(d dto.Device) []byte {
 	return body
 }
 
-// insertUnresolvedOnly stands in for Insert and fails unless the handler set
-// AllowUnresolved from the query string.
-func insertUnresolvedOnly(_ context.Context, d *dto.Device) (*dto.Device, error) {
-	if !d.AllowUnresolved {
+// insertTestedOnly stands in for Insert and fails unless the handler set
+// TestConnection from the query string.
+func insertTestedOnly(_ context.Context, d *dto.Device) (*dto.Device, error) {
+	if !d.TestConnection {
 		return nil, devices.ErrDatabase
 	}
 
@@ -347,11 +347,11 @@ func TestDevicesRoutes(t *testing.T) {
 			expectedCode: http.StatusBadRequest,
 		},
 		{
-			name:   "insert device - allowUnresolved is passed to the use case",
+			name:   "insert device - testConnection is passed to the use case",
 			method: http.MethodPost,
-			url:    "/api/v1/devices?allowUnresolved=true",
+			url:    "/api/v1/devices?testConnection=true",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().Insert(context.Background(), gomock.Any()).DoAndReturn(insertUnresolvedOnly)
+				device.EXPECT().Insert(context.Background(), gomock.Any()).DoAndReturn(insertTestedOnly)
 			},
 			response:     &dto.Device{GUID: "placeholder"},
 			requestBody:  requestDevice,

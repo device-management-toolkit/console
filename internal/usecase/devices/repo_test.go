@@ -1929,7 +1929,7 @@ func TestInsert_RestoresSoftDeleted(t *testing.T) {
 	})
 }
 
-// TestInsert_ResolvesGUIDFromDevice: a device added without a guid is keyed by
+// TestInsert_ResolvesGUIDFromDevice: a device added with testConnection is keyed by
 // the AMT UUID read from the hardware, so a later rpc-go registration or CIRA
 // connection matches the same record. The probe client is torn down after the
 // lookup, and the record is never written when the device cannot be reached.
@@ -1939,7 +1939,7 @@ func TestInsert_ResolvesGUIDFromDevice(t *testing.T) {
 	const amtUUID = "4C4C4544-0046-3510-8050-C2C04F365033"
 
 	incoming := func() *dto.Device {
-		return &dto.Device{TenantID: "tenant-id-456", Hostname: "10.0.0.5", Username: "admin", Password: "P@ssw0rd"}
+		return &dto.Device{TenantID: "tenant-id-456", Hostname: "10.0.0.5", Username: "admin", Password: "P@ssw0rd", TestConnection: true}
 	}
 
 	t.Run("uses the lowercased AMT UUID as the guid", func(t *testing.T) {
@@ -2003,6 +2003,28 @@ func TestInsert_ResolvesGUIDFromDevice(t *testing.T) {
 		require.Contains(t, validationErr.Console.FriendlyMessage(), "10.0.0.5")
 		require.Contains(t, validationErr.Console.FriendlyMessage(), "could not be reached")
 		require.NotContains(t, validationErr.Console.FriendlyMessage(), "i/o timeout")
+	})
+
+	t.Run("gives a CIRA device the lookup reason, not the request for its guid", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, _, management := devicesTest(t)
+		client := mocks.NewMockManagement(gomock.NewController(t))
+
+		management.EXPECT().SetupWsmanClient(context.Background(), gomock.Any(), false, true).Return(client, nil)
+		client.EXPECT().GetUUID().Return("", &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded})
+		management.EXPECT().DestroyWsmanClient(gomock.Any())
+
+		in := incoming()
+		in.MPSUsername = "admin"
+
+		_, err := useCase.Insert(context.Background(), in)
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+		require.Contains(t, validationErr.Console.FriendlyMessage(), "could not be reached")
+		require.NotContains(t, validationErr.Console.FriendlyMessage(), "Add the device with its guid")
 	})
 
 	t.Run("gives up when the device does not answer in time", func(t *testing.T) {
@@ -2079,7 +2101,7 @@ func TestInsert_ResolvesGUIDFromDevice(t *testing.T) {
 
 		useCase, _, _ := devicesTest(t)
 
-		_, err := useCase.Insert(context.Background(), &dto.Device{TenantID: "tenant-id-456", Hostname: "10.0.0.5"})
+		_, err := useCase.Insert(context.Background(), &dto.Device{TenantID: "tenant-id-456", Hostname: "10.0.0.5", TestConnection: true})
 
 		var validationErr devices.ValidationError
 

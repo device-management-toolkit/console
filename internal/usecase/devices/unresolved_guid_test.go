@@ -41,29 +41,20 @@ func guidUnresolved(t *testing.T, deviceInfo string) bool {
 	return info.GUIDUnresolved != nil && *info.GUIDUnresolved
 }
 
-// TestInsert_AllowUnresolved: with the opt-in, a device whose AMT UUID cannot
-// be read is saved under a generated placeholder guid and marked, so the
-// lookup can be retried later. Without it nothing is saved (covered by
-// TestInsert_ResolvesGUIDFromDevice).
-func TestInsert_AllowUnresolved(t *testing.T) {
+// TestInsert_WithoutTestConnection: no lookup; a marked placeholder guid, or a refusal for a CIRA device.
+func TestInsert_WithoutTestConnection(t *testing.T) {
 	t.Parallel()
 
 	incoming := func() *dto.Device {
 		return &dto.Device{
 			TenantID: unresolvedTenant, Hostname: "10.0.0.5", Username: "admin", Password: "P@ssw0rd",
-			AllowUnresolved: true,
 		}
 	}
 
-	t.Run("saves under a placeholder guid when the lookup fails", func(t *testing.T) {
+	t.Run("saves under a placeholder guid without looking the device up", func(t *testing.T) {
 		t.Parallel()
 
-		useCase, repo, management := devicesTest(t)
-		client := mocks.NewMockManagement(gomock.NewController(t))
-
-		management.EXPECT().SetupWsmanClient(context.Background(), gomock.Any(), false, true).Return(client, nil)
-		client.EXPECT().GetUUID().Return("", errLookupTimeout)
-		management.EXPECT().DestroyWsmanClient(gomock.Any())
+		useCase, repo, _ := devicesTest(t)
 
 		var savedGUID string
 
@@ -92,31 +83,6 @@ func TestInsert_AllowUnresolved(t *testing.T) {
 		require.True(t, *got.DeviceInfo.GUIDUnresolved)
 	})
 
-	t.Run("uses the AMT UUID and no marker when the lookup works", func(t *testing.T) {
-		t.Parallel()
-
-		useCase, repo, management := devicesTest(t)
-		client := mocks.NewMockManagement(gomock.NewController(t))
-
-		management.EXPECT().SetupWsmanClient(context.Background(), gomock.Any(), false, true).Return(client, nil)
-		client.EXPECT().GetUUID().Return(resolvedAMTUUID, nil)
-		management.EXPECT().DestroyWsmanClient(gomock.Any())
-		repo.EXPECT().
-			Insert(context.Background(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, d *entity.Device) (string, error) {
-				require.Equal(t, resolvedAMTUUID, d.GUID)
-				require.False(t, guidUnresolved(t, d.DeviceInfo))
-
-				return "", nil
-			})
-		repo.EXPECT().
-			GetByID(context.Background(), resolvedAMTUUID, unresolvedTenant).
-			Return(&entity.Device{GUID: resolvedAMTUUID, TenantID: unresolvedTenant}, nil)
-
-		_, err := useCase.Insert(context.Background(), incoming())
-		require.NoError(t, err)
-	})
-
 	t.Run("does not save a CIRA device under a placeholder", func(t *testing.T) {
 		t.Parallel()
 
@@ -129,12 +95,7 @@ func TestInsert_AllowUnresolved(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 
-				useCase, _, management := devicesTest(t)
-				client := mocks.NewMockManagement(gomock.NewController(t))
-
-				management.EXPECT().SetupWsmanClient(context.Background(), gomock.Any(), false, true).Return(client, nil)
-				client.EXPECT().GetUUID().Return("", errLookupTimeout)
-				management.EXPECT().DestroyWsmanClient(gomock.Any())
+				useCase, _, _ := devicesTest(t)
 
 				in := incoming()
 				change(in)
@@ -149,16 +110,27 @@ func TestInsert_AllowUnresolved(t *testing.T) {
 		}
 	})
 
-	t.Run("still requires hostname and credentials", func(t *testing.T) {
+	t.Run("saves a device without credentials under an unmarked guid", func(t *testing.T) {
 		t.Parallel()
 
-		useCase, _, _ := devicesTest(t)
+		useCase, repo, _ := devicesTest(t)
 
-		_, err := useCase.Insert(context.Background(), &dto.Device{TenantID: unresolvedTenant, Hostname: "10.0.0.5", AllowUnresolved: true})
+		repo.EXPECT().
+			Insert(context.Background(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, d *entity.Device) (string, error) {
+				require.NotEmpty(t, d.GUID)
+				require.False(t, guidUnresolved(t, d.DeviceInfo))
 
-		var validationErr devices.ValidationError
+				return "", nil
+			})
+		repo.EXPECT().
+			GetByID(context.Background(), gomock.Any(), unresolvedTenant).
+			DoAndReturn(func(_ context.Context, guid, _ string) (*entity.Device, error) {
+				return &entity.Device{GUID: guid, TenantID: unresolvedTenant}, nil
+			})
 
-		require.ErrorAs(t, err, &validationErr)
+		_, err := useCase.Insert(context.Background(), &dto.Device{TenantID: unresolvedTenant, Hostname: "10.0.0.5"})
+		require.NoError(t, err)
 	})
 
 	t.Run("ignores a marker sent by the client", func(t *testing.T) {

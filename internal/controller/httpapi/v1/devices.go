@@ -276,9 +276,8 @@ func (dr *deviceRoutes) insert(c *gin.Context) {
 	}
 
 	device.TenantID = middleware.TenantID(c)
-	// Opt-in: save under a placeholder guid when the AMT UUID lookup fails.
 	// Anything strconv does not read as true, a missing value included, is false.
-	device.AllowUnresolved, _ = strconv.ParseBool(c.Query("allowUnresolved"))
+	device.TestConnection, _ = strconv.ParseBool(c.Query("testConnection"))
 
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil {
