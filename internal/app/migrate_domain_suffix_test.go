@@ -27,6 +27,8 @@ func TestMigrateDomainSuffixLowercase(t *testing.T) {
 		{"lower", "example.com", ""},
 		{"kept", "Example.com", ""},
 		{"tenant", "Example.com", "t1"},
+		{"first", "Intel.com", ""},
+		{"second", "INTEL.COM", ""},
 	}
 	for _, r := range rows {
 		_, err = sqlDB.Exec(`INSERT INTO domains VALUES (?, ?, ?)`, r[0], r[1], r[2])
@@ -36,7 +38,10 @@ func TestMigrateDomainSuffixLowercase(t *testing.T) {
 	_, err = sqlDB.Exec(string(script))
 	require.NoError(t, err)
 
-	want := map[string]string{"mixed": "vprodemo.com", "lower": "example.com", "kept": "Example.com", "tenant": "example.com"}
+	want := map[string]string{
+		"mixed": "vprodemo.com", "lower": "example.com", "kept": "Example.com", "tenant": "example.com",
+		"first": "intel.com", "second": "INTEL.COM",
+	}
 
 	for name, suffix := range want {
 		var got string
