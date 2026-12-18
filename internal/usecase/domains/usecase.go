@@ -96,7 +96,7 @@ func (uc *UseCase) Get(ctx context.Context, top, skip int, tenantID string) ([]d
 }
 
 func (uc *UseCase) GetDomainByDomainSuffix(ctx context.Context, domainSuffix, tenantID string) (*dto.Domain, error) {
-	data, err := uc.repo.GetDomainByDomainSuffix(ctx, domainSuffix, tenantID)
+	data, err := uc.repo.GetDomainByDomainSuffix(ctx, normalizeDNSName(domainSuffix), tenantID)
 	if err != nil {
 		return nil, ErrDatabase.Wrap("GetDomainByDomainSuffix", "uc.repo.GetDomainByDomainSuffix", err)
 	}
@@ -469,7 +469,7 @@ func normalizeDNSName(name string) string {
 func (uc *UseCase) dtoToEntity(d *dto.Domain) (*entity.Domain, error) {
 	d1 := &entity.Domain{
 		ProfileName:                   d.ProfileName,
-		DomainSuffix:                  d.DomainSuffix,
+		DomainSuffix:                  normalizeDNSName(d.DomainSuffix),
 		ProvisioningCert:              d.ProvisioningCert,
 		ProvisioningCertPassword:      d.ProvisioningCertPassword,
 		ProvisioningCertStorageFormat: d.ProvisioningCertStorageFormat,
