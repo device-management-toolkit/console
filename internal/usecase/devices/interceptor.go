@@ -67,8 +67,15 @@ func (uc *UseCase) Redirect(c context.Context, conn *websocket.Conn, guid, mode 
 
 	key := device.GUID + "-" + mode
 
+	reservation, err := uc.redirectSessions.reserve(newRedirectKey(device.TenantID, device.GUID, mode))
+	if err != nil {
+		return err
+	}
+
 	deviceConnection, err := uc.getOrCreateConnection(c, conn, key, device)
 	if err != nil {
+		uc.redirectSessions.release(reservation)
+
 		return err
 	}
 
@@ -86,11 +93,14 @@ func (uc *UseCase) Redirect(c context.Context, conn *websocket.Conn, guid, mode 
 		delete(uc.redirConnections, key)
 		uc.redirMutex.Unlock()
 
+		uc.redirectSessions.release(reservation)
+
 		return err
 	}
 
+	uc.redirectSessions.markConnected(reservation, deviceConnection.ctx.Done())
 	uc.updateConnectionActivity(deviceConnection)
-	uc.startConnectionGoroutines(c, deviceConnection, key)
+	uc.startConnectionGoroutines(c, deviceConnection, key, reservation)
 
 	return nil
 }
@@ -169,7 +179,7 @@ func (uc *UseCase) updateConnectionActivity(deviceConnection *DeviceConnection) 
 	deviceConnection.mu.Unlock()
 }
 
-func (uc *UseCase) startConnectionGoroutines(c context.Context, deviceConnection *DeviceConnection, key string) {
+func (uc *UseCase) startConnectionGoroutines(c context.Context, deviceConnection *DeviceConnection, key string, reservation *redirectReservation) {
 	var wg sync.WaitGroup
 
 	const numGoroutines = 3 // Device listener, Browser listener, Health monitor
@@ -208,6 +218,8 @@ func (uc *UseCase) startConnectionGoroutines(c context.Context, deviceConnection
 		uc.redirMutex.Lock()
 		delete(uc.redirConnections, key)
 		uc.redirMutex.Unlock()
+
+		uc.redirectSessions.release(reservation)
 	}()
 }
 

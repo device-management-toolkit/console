@@ -16,6 +16,14 @@ type DeviceStatResponse struct {
 	ActivatedCount    int `json:"activatedCount"`
 	DiscoveredCount   int `json:"discoveredCount"`
 }
+
+// RedirectStatus covers only the redirection sessions held by the Console instance that answers.
+type RedirectStatus struct {
+	IsKVMConnected  bool `json:"isKVMConnected"`
+	IsSOLConnected  bool `json:"isSOLConnected"`
+	IsIDERConnected bool `json:"isIDERConnected"`
+}
+
 type Device struct {
 	ConnectionStatus bool        `json:"connectionStatus"`
 	MPSInstance      string      `json:"mpsInstance"`
