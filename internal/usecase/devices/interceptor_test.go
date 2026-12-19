@@ -146,6 +146,7 @@ func TestRedirectSuccessfulFlow(t *testing.T) {
 	err := uc.Redirect(context.Background(), mockConn, testGUID, testMode)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "connection failed")
+	assert.False(t, uc.GetRedirectStatus("", testGUID).IsKVMConnected)
 }
 
 func TestRedirectDeviceNotFound(t *testing.T) {
