@@ -126,6 +126,23 @@ func TestSetupWsmanClientCancelledContextDoesNotDeadlockWorker(t *testing.T) { /
 	}
 }
 
+func TestWaitForAuthenticationCanceledContextKeepsEntryExpiryTimer(t *testing.T) {
+	t.Parallel()
+
+	const guid = "canceled-auth-wait-keeps-entry-timer"
+
+	entry := &ConnectionEntry{Timer: time.AfterFunc(time.Hour, func() {})}
+	SetConnectionEntry(guid, entry)
+	t.Cleanup(func() { RemoveConnection(guid) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := waitForAuthentication(ctx, guid, entry, wsman.NewMessages(client.Parameters{}).Client, client.Parameters{})
+	require.Error(t, err)
+	assert.True(t, entry.Timer.Stop(), "the cached entry still owns an active expiry timer")
+}
+
 // TestDestroyWsmanClient_PreservesCIRAEntry is a regression test for a bug
 // where a PATCH on a CIRA-managed device would call DestroyWsmanClient and
 // remove the tunnel registration, orphaning the live socket: the underlying
@@ -176,6 +193,24 @@ func TestDestroyWsmanClient_MissingEntryIsNoop(t *testing.T) {
 	g := NewGoWSMANMessages(logger.New("error"), passthroughCryptor{})
 	// Should not panic when the entry is absent.
 	g.DestroyWsmanClient(dto.Device{GUID: "destroy-missing-entry"})
+}
+
+func TestDestroyWsmanClient_PreservesReplacementAfterRead(t *testing.T) {
+	t.Parallel()
+
+	const guid = "destroy-preserves-replacement"
+
+	direct := &ConnectionEntry{Timer: time.AfterFunc(time.Hour, func() {})}
+	SetConnectionEntry(guid, direct)
+	t.Cleanup(func() { RemoveConnection(guid) })
+
+	observed := GetConnectionEntry(guid)
+	replacement := &ConnectionEntry{IsCIRA: true}
+	SetConnectionEntry(guid, replacement)
+
+	destroyWsmanClientEntry(guid, observed)
+	require.Same(t, replacement, GetConnectionEntry(guid))
+	require.False(t, direct.Timer.Stop())
 }
 
 // TestSetupWsmanClientSlowDeviceDoesNotDelayOthers is a regression test for

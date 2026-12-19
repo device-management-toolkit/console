@@ -209,3 +209,21 @@ func TestWriteToConnection(t *testing.T) {
 	// Should have lazily initialized the store
 	require.NotNil(t, entry.APFChannelStore)
 }
+
+func TestRemoveConnectionIfCurrent(t *testing.T) {
+	t.Parallel()
+
+	key := "test-remove-current"
+	oldEntry := &ConnectionEntry{}
+	newEntry := &ConnectionEntry{}
+
+	SetConnectionEntry(key, oldEntry)
+	require.True(t, RemoveConnectionIfCurrent(key, oldEntry))
+	require.Nil(t, GetConnectionEntry(key))
+
+	SetConnectionEntry(key, newEntry)
+	require.False(t, RemoveConnectionIfCurrent(key, oldEntry))
+	require.Same(t, newEntry, GetConnectionEntry(key))
+
+	t.Cleanup(func() { RemoveConnection(key) })
+}

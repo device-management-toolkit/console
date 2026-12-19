@@ -8,6 +8,7 @@ const (
 	fieldGUID                 = "guid"
 	fieldID                   = "id"
 	fieldDeviceInfo           = "deviceinfo"
+	fieldMPSInstance          = "mpsinstance"
 	fieldProfileName          = "profilename"
 	fieldConfigName           = "configname"
 	fieldDomainSuffix         = "domainsuffix"
