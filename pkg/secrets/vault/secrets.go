@@ -2,10 +2,16 @@ package secrets
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"path"
 	"strings"
+	"time"
+
+	"github.com/hashicorp/vault/api"
 )
 
 // Vault KV v2 field name constants.
@@ -21,6 +27,8 @@ var (
 	ErrKeyNotFound          = errors.New("key not found in secret")
 	ErrValueNotString       = errors.New("value is not a string")
 	ErrInvalidPathKey       = errors.New("invalid path-based secret key")
+	ErrKeyInitialization    = errors.New("secret key initialization failed after repeated write attempts")
+	ErrSecretUpdate         = errors.New("secret update failed after repeated write attempts")
 )
 
 // validatePathKey ensures path-based secret keys stay inside the configured namespace.
@@ -109,6 +117,14 @@ func (c *Client) GetKeyValue(key string) (string, error) {
 		return "", fmt.Errorf("%w at path: %s", ErrSecretNotFound, secretPath)
 	}
 
+	if raw, found := secret.Data[vaultDataField]; found && raw == nil {
+		if _, err := secretVersion(secret, secretPath); err != nil {
+			return "", err
+		}
+
+		return "", fmt.Errorf("%w at path: %s", ErrSecretNotFound, secretPath)
+	}
+
 	// Extract data from KV v2 response
 	data, ok := secret.Data[vaultDataField].(map[string]interface{})
 	if !ok {
@@ -140,6 +156,151 @@ func (c *Client) SetKeyValue(key, value string) error {
 	return c.setFieldKeyValue(ctx, key, value)
 }
 
+type keyInitializationState struct {
+	data    map[string]interface{}
+	version int
+	value   string
+	found   bool
+}
+
+func (c *Client) readKeyInitializationState(ctx context.Context, secretPath, key string) (keyInitializationState, error) {
+	secret, err := c.client.Logical().ReadWithContext(ctx, secretPath)
+	if err != nil {
+		return keyInitializationState{}, fmt.Errorf("read secret: %w", err)
+	}
+
+	if secret == nil {
+		return keyInitializationState{data: make(map[string]interface{})}, nil
+	}
+
+	raw, found := secret.Data[vaultDataField]
+	if !found {
+		return keyInitializationState{}, fmt.Errorf("%w at %s", ErrUnexpectedDataFormat, secretPath)
+	}
+
+	data, ok := raw.(map[string]interface{})
+	if raw == nil {
+		data = make(map[string]interface{})
+	} else if !ok {
+		return keyInitializationState{}, fmt.Errorf("%w at %s", ErrUnexpectedDataFormat, secretPath)
+	}
+
+	if existing, found := data[key]; found {
+		stored, ok := existing.(string)
+		if !ok {
+			return keyInitializationState{}, fmt.Errorf("%w: key %s", ErrValueNotString, key)
+		}
+
+		return keyInitializationState{value: stored, found: true}, nil
+	}
+
+	version, err := secretVersion(secret, secretPath)
+	if err != nil {
+		return keyInitializationState{}, err
+	}
+
+	return keyInitializationState{data: data, version: version}, nil
+}
+
+func secretVersion(secret *api.Secret, secretPath string) (int, error) {
+	metadata, ok := secret.Data["metadata"].(map[string]interface{})
+	if !ok {
+		return 0, fmt.Errorf("%w: missing metadata at %s", ErrUnexpectedDataFormat, secretPath)
+	}
+
+	number, ok := metadata["version"].(json.Number)
+	if !ok {
+		return 0, fmt.Errorf("%w: invalid version at %s", ErrUnexpectedDataFormat, secretPath)
+	}
+
+	version, err := number.Int64()
+	if err != nil || version <= 0 || int64(int(version)) != version {
+		return 0, fmt.Errorf("%w: invalid version at %s", ErrUnexpectedDataFormat, secretPath)
+	}
+
+	return int(version), nil
+}
+
+func (c *Client) GetOrCreateKeyValue(key, value string) (string, error) {
+	const initializationTimeout = 15 * time.Second
+
+	ctx, cancel := context.WithTimeout(context.Background(), initializationTimeout)
+	defer cancel()
+
+	return c.getOrCreateKeyValue(ctx, key, value)
+}
+
+func (c *Client) getOrCreateKeyValue(ctx context.Context, key, value string) (string, error) {
+	const maxWriteAttempts = 5
+
+	if key == "" || strings.Contains(key, "/") {
+		return "", fmt.Errorf("%w: expected a field key", ErrInvalidPathKey)
+	}
+
+	secretPath := strings.TrimPrefix(path.Join("/", c.path, "keys"), "/")
+
+	var lastWriteErr error
+
+	for attempt := 0; ; attempt++ {
+		state, err := c.readKeyInitializationState(ctx, secretPath, key)
+		if err != nil {
+			return "", err
+		}
+
+		if state.found {
+			return state.value, nil
+		}
+
+		if attempt == maxWriteAttempts {
+			return "", fmt.Errorf("%w: %w", ErrKeyInitialization, lastWriteErr)
+		}
+
+		state.data[key] = value
+
+		_, err = c.client.Logical().WriteWithContext(ctx, secretPath, map[string]interface{}{
+			vaultDataField: state.data,
+			"options":      map[string]interface{}{"cas": state.version},
+		})
+		if err == nil {
+			return value, nil
+		}
+
+		// Vault has no typed CAS conflict, so retry all 400s within the bounded
+		// attempt limit and return the last error if they persist.
+		var responseErr *api.ResponseError
+		if !errors.As(err, &responseErr) || responseErr.StatusCode != 400 {
+			return "", fmt.Errorf("write secret: %w", err)
+		}
+
+		lastWriteErr = err
+		if err := waitForSecretWriteRetry(ctx); err != nil {
+			return "", fmt.Errorf("wait to retry key initialization: %w", err)
+		}
+	}
+}
+
+func waitForSecretWriteRetry(ctx context.Context) error {
+	const (
+		minimumDelay = 10 * time.Millisecond
+		jitterRange  = 40 * time.Millisecond
+	)
+
+	jitter, err := rand.Int(rand.Reader, big.NewInt(int64(jitterRange)))
+	if err != nil {
+		return fmt.Errorf("generate retry delay: %w", err)
+	}
+
+	timer := time.NewTimer(minimumDelay + time.Duration(jitter.Int64()))
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (c *Client) setPathBasedKeyValue(ctx context.Context, key, value string) error {
 	secretPath, err := buildScopedSecretPath(c.path, key)
 	if err != nil {
@@ -159,34 +320,7 @@ func (c *Client) setPathBasedKeyValue(ctx context.Context, key, value string) er
 }
 
 func (c *Client) setFieldKeyValue(ctx context.Context, key, value string) error {
-	// Key-based storage: {basePath}/keys with key as field name
-	secretPath := strings.TrimPrefix(path.Join("/", c.path, "keys"), "/")
-
-	// Read existing secret to preserve other keys
-	secret, err := c.client.Logical().ReadWithContext(ctx, secretPath)
-	if err != nil {
-		return err
-	}
-
-	data := make(map[string]interface{})
-
-	if secret != nil {
-		// Secret exists, preserve existing data
-		if d, ok := secret.Data[vaultDataField].(map[string]interface{}); ok {
-			data = d
-		}
-	}
-
-	// Set or update the specific key
-	data[key] = value
-
-	secretData := map[string]interface{}{
-		vaultDataField: data,
-	}
-
-	_, err = c.client.Logical().WriteWithContext(ctx, secretPath, secretData)
-
-	return err
+	return c.updateFieldKeyValue(ctx, key, value, false)
 }
 
 // DeleteKeyValue deletes a value from Vault.
@@ -211,34 +345,119 @@ func (c *Client) DeleteKeyValue(key string) error {
 		return err
 	}
 
-	// Key-based storage: remove from {basePath}/keys
+	return c.updateFieldKeyValue(ctx, key, "", true)
+}
+
+func (c *Client) updateFieldKeyValue(ctx context.Context, key, value string, remove bool) error {
+	const (
+		updateTimeout    = 15 * time.Second
+		maxWriteAttempts = 5
+	)
+
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
+
 	secretPath := strings.TrimPrefix(path.Join("/", c.path, "keys"), "/")
 
-	// Read existing secret
+	var lastWriteErr error
+
+	for attempt := 0; attempt < maxWriteAttempts; attempt++ {
+		data, version, err := c.readFieldKeyValueState(ctx, secretPath, remove)
+		if err != nil {
+			return err
+		}
+
+		if !applyFieldKeyValueUpdate(data, key, value, remove) {
+			return nil
+		}
+
+		err = c.writeFieldKeyValue(ctx, secretPath, data, version)
+		if err == nil {
+			return nil
+		}
+
+		if !isSecretUpdateConflict(err) {
+			return fmt.Errorf("write secret: %w", err)
+		}
+
+		lastWriteErr = err
+		if attempt+1 < maxWriteAttempts {
+			if err := waitForSecretWriteRetry(ctx); err != nil {
+				return fmt.Errorf("wait to retry secret update: %w", err)
+			}
+		}
+	}
+
+	return fmt.Errorf("%w: %w", ErrSecretUpdate, lastWriteErr)
+}
+
+func applyFieldKeyValueUpdate(data map[string]interface{}, key, value string, remove bool) bool {
+	if remove {
+		if _, found := data[key]; !found {
+			return false
+		}
+
+		delete(data, key)
+
+		return true
+	}
+
+	data[key] = value
+
+	return true
+}
+
+func (c *Client) writeFieldKeyValue(ctx context.Context, secretPath string, data map[string]interface{}, version int) error {
+	_, err := c.client.Logical().WriteWithContext(ctx, secretPath, map[string]interface{}{
+		vaultDataField: data,
+		"options":      map[string]interface{}{"cas": version},
+	})
+
+	return err
+}
+
+func isSecretUpdateConflict(err error) bool {
+	var responseErr *api.ResponseError
+
+	return errors.As(err, &responseErr) && responseErr.StatusCode == 400
+}
+
+func (c *Client) readFieldKeyValueState(ctx context.Context, secretPath string, remove bool) (data map[string]interface{}, version int, err error) {
 	secret, err := c.client.Logical().ReadWithContext(ctx, secretPath)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 
 	if secret == nil {
-		return fmt.Errorf("%w at path: %s", ErrSecretNotFound, secretPath)
+		if remove {
+			return nil, 0, fmt.Errorf("%w at path: %s", ErrSecretNotFound, secretPath)
+		}
+
+		return make(map[string]interface{}), 0, nil
 	}
 
-	// Extract data from KV v2 response
-	data, ok := secret.Data[vaultDataField].(map[string]interface{})
-	if !ok {
-		return fmt.Errorf("%w at %s", ErrUnexpectedDataFormat, secretPath)
+	raw, found := secret.Data[vaultDataField]
+	if !found || (raw == nil && remove) {
+		return nil, 0, fmt.Errorf("%w at %s", ErrUnexpectedDataFormat, secretPath)
 	}
 
-	delete(data, key)
+	data = make(map[string]interface{})
 
-	secretData := map[string]interface{}{
-		vaultDataField: data,
+	if raw != nil {
+		var ok bool
+
+		data, ok = raw.(map[string]interface{})
+		if !ok {
+			return nil, 0, fmt.Errorf("%w at %s", ErrUnexpectedDataFormat, secretPath)
+		}
 	}
 
-	_, err = c.client.Logical().WriteWithContext(ctx, secretPath, secretData)
+	version, err = secretVersion(secret, secretPath)
+	if err != nil {
+		return nil, 0, err
+	}
 
-	return err
+	return data, version, nil
 }
 
 // GetObject retrieves a map of string values from a path-based secret.
