@@ -1537,6 +1537,85 @@ func TestUpdateWithCredentialsManagesDiscoveredDevice(t *testing.T) {
 	}
 }
 
+// TestUpdate_TestConnection: with the opt-in, a PATCH reads the AMT UUID from the
+// device first and saves nothing when that fails or it is another device.
+func TestUpdate_TestConnection(t *testing.T) {
+	t.Parallel()
+
+	const guid = "4c4c4544-0046-3510-8050-c2c04f365033"
+
+	stored := func(deviceInfo string) *entity.Device {
+		return &entity.Device{GUID: guid, TenantID: "tenant-id-456", Hostname: "10.0.0.5", DeviceInfo: deviceInfo}
+	}
+	patch := func() *dto.Device {
+		return &dto.Device{GUID: guid, TenantID: "tenant-id-456", Username: "admin", Password: "pw", TestConnection: true}
+	}
+	fields := map[string]bool{"username": true, "password": true}
+
+	tests := []struct {
+		name       string
+		deviceInfo string
+		amtUUID    string
+		lookupErr  error
+		wantErr    string
+	}{
+		{name: "saves when the device answers with its own AMT UUID", deviceInfo: `{"discovered":true}`, amtUUID: strings.ToUpper(guid)},
+		{name: "saves a placeholder record whatever AMT UUID the device has", deviceInfo: unresolvedInfoJSON, amtUUID: "other-uuid"},
+		{
+			name: "saves nothing when the device cannot be reached", deviceInfo: `{"discovered":true}`,
+			lookupErr: &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, wantErr: "could not be reached",
+		},
+		{name: "saves nothing when another device answers", deviceInfo: `{"discovered":true}`, amtUUID: "other-uuid", wantErr: "is a different device"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			useCase, repo, management := devicesTest(t)
+			client := mocks.NewMockManagement(gomock.NewController(t))
+
+			management.EXPECT().SetupWsmanClient(context.Background(), gomock.Any(), false, true).Return(client, nil)
+			client.EXPECT().GetUUID().Return(tc.amtUUID, tc.lookupErr)
+			management.EXPECT().DestroyWsmanClient(gomock.Any()).MinTimes(1)
+
+			if tc.wantErr != "" {
+				repo.EXPECT().GetByID(context.Background(), guid, "tenant-id-456").Return(stored(tc.deviceInfo), nil)
+
+				_, err := useCase.Update(context.Background(), patch(), fields)
+
+				var validationErr devices.ValidationError
+
+				require.ErrorAs(t, err, &validationErr)
+				require.Contains(t, validationErr.Console.FriendlyMessage(), tc.wantErr)
+
+				return
+			}
+
+			repo.EXPECT().GetByID(context.Background(), guid, "tenant-id-456").Return(stored(tc.deviceInfo), nil).Times(2)
+			repo.EXPECT().Update(context.Background(), gomock.Any()).Return(true, nil)
+
+			_, err := useCase.Update(context.Background(), patch(), fields)
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("needs hostname and credentials", func(t *testing.T) {
+		t.Parallel()
+
+		useCase, repo, _ := devicesTest(t)
+
+		repo.EXPECT().GetByID(context.Background(), guid, "tenant-id-456").Return(&entity.Device{GUID: guid, TenantID: "tenant-id-456"}, nil)
+
+		_, err := useCase.Update(context.Background(), patch(), fields)
+
+		var validationErr devices.ValidationError
+
+		require.ErrorAs(t, err, &validationErr)
+		require.Contains(t, validationErr.Console.FriendlyMessage(), "required to test the connection")
+	})
+}
+
 func TestListsPassOrderByToRepo(t *testing.T) {
 	t.Parallel()
 

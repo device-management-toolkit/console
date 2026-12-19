@@ -217,7 +217,11 @@ func (f *FuegoAdapter) registerDeviceMutationRoutes() {
 			"connectionType is CIRA or Direct; a PATCH that omits it or sends it empty keeps the stored "+
 			"value, unless the same PATCH changes mpsusername, in which case it is derived again (CIRA when mpsusername is set, "+
 			"otherwise Direct). A device that has none gets one derived the same way. productType is optional client-supplied metadata.\n\n"+
-			"Supplying a password for a discovered device moves it to managed."),
+			"Supplying a password for a discovered device moves it to managed.\n\n"+
+			"With testConnection=true Console first connects to the device with the hostname and AMT credentials the "+
+			"record will have, and reads its AMT UUID. The request fails with 400 and nothing is saved if the device "+
+			"cannot be reached, or if it is not the device this record is for."),
+		fuego.OptionQueryBool("testConnection", "Test the connection to the device before saving, and fail when it cannot be reached"),
 		protectedRouteOptions(),
 	)
 

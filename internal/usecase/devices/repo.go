@@ -289,6 +289,9 @@ func (uc *UseCase) Delete(ctx context.Context, guid, tenantID string) error {
 // Update persists d. fields == nil writes d as-is; non-nil merges only the
 // listed JSON keys onto the existing record.
 func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]bool) (*dto.Device, error) {
+	// Read before the merge below replaces d with the stored record.
+	testConnection := d.TestConnection
+
 	if fields != nil {
 		// A PATCH naming only server-managed or unknown keys edits nothing, so
 		// it must not write the record or advance lastUpdated.
@@ -319,6 +322,12 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]
 		return nil, err
 	}
 
+	if testConnection {
+		if err := uc.verifyConnection(ctx, d, d1); err != nil {
+			return nil, err
+		}
+	}
+
 	// Refreshed on every record edit; dtoToEntity doesn't copy it from the DTO.
 	d1.LastUpdated = entity.Timestamp(time.Now())
 
@@ -345,6 +354,27 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]
 	uc.device.DestroyWsmanClient(*d2)
 
 	return d2, nil
+}
+
+// verifyConnection reads the AMT UUID with the details the record is about to have and checks it is this device.
+func (uc *UseCase) verifyConnection(ctx context.Context, d *dto.Device, stored *entity.Device) error {
+	if d.Hostname == "" || d.Username == "" || d.Password == "" {
+		return ValidationError{}.Wrap("Update", "verifyConnection",
+			"hostname, username, and password are required to test the connection to the device")
+	}
+
+	amtUUID, err := uc.resolveGUID(ctx, d.Hostname, stored)
+	if err != nil {
+		return err
+	}
+
+	// A placeholder guid is not the AMT UUID yet, so there is nothing to compare it with.
+	placeholder := d.DeviceInfo != nil && d.DeviceInfo.GUIDUnresolved != nil && *d.DeviceInfo.GUIDUnresolved
+	if !placeholder && !strings.EqualFold(amtUUID, stored.GUID) {
+		return ValidationError{}.Wrap("Update", "verifyConnection", d.Hostname+" is a different device.")
+	}
+
+	return nil
 }
 
 func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, error) {
