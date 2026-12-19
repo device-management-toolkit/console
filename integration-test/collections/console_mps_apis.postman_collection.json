@@ -2015,6 +2015,37 @@
 			"name": "Devices",
 			"item": [
 				{
+					"name": "Device Redirection Status",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () { pm.response.to.have.status(200); });",
+									"pm.test(\"Redirection states are booleans\", function () {",
+									"    var status = pm.response.json();",
+									"    pm.expect(status.isSOLConnected).to.be.a('boolean');",
+									"    pm.expect(status.isIDERConnected).to.be.a('boolean');",
+									"    pm.expect(status.isKVMConnected).to.be.a('boolean');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices/redirectstatus/{{deviceId}}",
+							"protocol": "{{protocol}}",
+							"host": ["{{host}}"],
+							"path": ["api", "v1", "devices", "redirectstatus", "{{deviceId}}"]
+						}
+					},
+					"response": []
+				},
+				{
 					"name": "All Devices",
 					"event": [
 						{
