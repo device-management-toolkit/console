@@ -235,7 +235,6 @@ func newProfileValidatorForFuzz() *validator.Validate {
 	v.SetTagName("binding")
 	_ = v.RegisterValidation("genpasswordwone", ValidateAMTPassOrGenRan)
 	_ = v.RegisterValidation("ciraortls", ValidateCIRAOrTLS)
-	_ = v.RegisterValidation("wifidhcp", ValidateWiFiDHCP)
 	_ = v.RegisterValidation("profilename", ValidateProfileName)
 	_ = v.RegisterValidation("amtpasswordcomplexity", ValidateAMTPasswordComplexity)
 
