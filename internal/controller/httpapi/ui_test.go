@@ -76,6 +76,7 @@ func TestUIMissingStaticFileIsNotFound(t *testing.T) {
 	}{
 		{name: "missing media file", path: "/media/missing.svg"},
 		{name: "missing asset", path: "/assets/missing.png"},
+		{name: "unknown API route", path: "/api/v1/authorize/password"},
 	}
 
 	engine := newUITestEngine(t)
