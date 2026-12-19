@@ -65,6 +65,12 @@ func Connect(ctx context.Context, uri string, log logger.Interface) (*mongo.Clie
 		return nil, nil, fmt.Errorf("mongo.Connect: %w", err)
 	}
 
+	if err := MigrateDomainSuffixLowercase(ctx, db, log); err != nil {
+		_ = client.Disconnect(ctx)
+
+		return nil, nil, fmt.Errorf("mongo.Connect: %w", err)
+	}
+
 	// A failed backfill does not stop startup: it runs again on the next start.
 	if err := BackfillDeviceIDs(ctx, db, log); err != nil {
 		log.Error("device id backfill failed, will retry on next start: " + err.Error())
