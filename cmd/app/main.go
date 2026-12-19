@@ -77,7 +77,8 @@ func main() {
 		log.Fatalf("App init error: %s", err)
 	}
 
-	// Initialize certificate store (Vault) for MPS and domain certificates
+	// Initialize certificate store (Vault) for MPS certificates; domain certificates are stored in the
+	// database and only read from Vault for domains saved there by earlier versions
 	secretsClient, secretsErr := handleSecretsConfig(cfg)
 	if secretsErr == nil {
 		app.CertStore = secretsClient

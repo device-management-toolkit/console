@@ -118,7 +118,7 @@ config/                // config.yml, generated certs, package-level config.Conf
 ### Wiring (`cmd/app/main.go` → `internal/app/app.go`)
 
 1. `config.NewConfig()` layers defaults (`defaultConfig`) → `config/config.yml` (auto-created on first run) → env vars via `cleanenv`. The resulting `*config.Config` is also stashed in the package-level `config.ConsoleConfig` singleton — that's how middleware/handlers read auth settings without constructor-passing.
-2. `handleSecretsConfig` dials Vault if `SECRETS_ADDR` and `SECRETS_TOKEN` are set. Vault stores the AMT encryption key (`default-security-key`) and domain certificates.
+2. `handleSecretsConfig` dials Vault if `SECRETS_ADDR` and `SECRETS_TOKEN` are set. Vault stores the AMT encryption key (`default-security-key`). Domain certificates are stored in the database; Vault is only read for domains saved there by earlier versions.
 3. `handleEncryptionKey` tries Vault → OS keyring (`zalando/go-keyring`) → prompts the user to generate. The key is required to encrypt device passwords; losing it makes existing rows unreadable.
 4. `setupCIRACertificates` (only if `APP_DISABLE_CIRA=false`) loads/generates the root + web-server certs that the CIRA listener will present to AMT. The root is 3072-bit/SHA-384 and is never resized. The leaf (CIRA server certificate) size is `app.cira_cert_key_size` (`APP_CIRA_CERT_KEY_SIZE`: 2048, 3072 or 4096; default and fallback 3072; 4096 is the only size AMT 12–22 all accept). A stored leaf of a different size is served unchanged, with a startup warning, unless `app.cira_cert_reissue_enabled` (`APP_CIRA_CERT_REISSUE_ENABLED`, default `false`) is true, in which case only the leaf is reissued under the existing root.
 5. `app.Run` then constructs:
