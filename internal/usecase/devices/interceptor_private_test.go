@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -928,4 +931,102 @@ func entityDevice() entity.Device {
 		GUID:     "test-guid",
 		Username: "admin",
 	}
+}
+
+// blockingRedirection blocks RedirectListen until RedirectClose, like a device read that cancellation cannot interrupt.
+type blockingRedirection struct {
+	spyRedirection
+	closed  chan struct{}
+	once    sync.Once
+	onClose func()
+}
+
+func (b *blockingRedirection) RedirectListen(_ context.Context, _ *DeviceConnection) ([]byte, error) {
+	<-b.closed
+
+	return nil, net.ErrClosed
+}
+
+func (b *blockingRedirection) RedirectClose(_ context.Context, _ *DeviceConnection) error {
+	b.once.Do(func() {
+		b.onClose()
+		close(b.closed)
+	})
+
+	return nil
+}
+
+// disconnectedBrowser fails every read and, like websocket.Conn, may be closed from several goroutines.
+type disconnectedBrowser struct {
+	closed atomic.Bool
+}
+
+func (d *disconnectedBrowser) WriteMessage(_ int, _ []byte) error { return nil }
+
+func (d *disconnectedBrowser) ReadMessage() (messageType int, p []byte, err error) {
+	return 0, nil, net.ErrClosed
+}
+
+func (d *disconnectedBrowser) Close() error {
+	d.closed.Store(true)
+
+	return nil
+}
+
+func TestRedirectCleanupClosesTransportsWhileDeviceReceiveBlocked(t *testing.T) {
+	t.Parallel()
+
+	key := newRedirectKey("", "test-guid", redirectModeKVM)
+	uc := &UseCase{
+		redirConnections: make(map[string]*DeviceConnection),
+		redirectSessions: newRedirectRegistry(),
+		log:              logger.New("silent"),
+	}
+
+	var heldDuringClose atomic.Bool
+
+	redir := &blockingRedirection{closed: make(chan struct{})}
+	redir.onClose = func() {
+		_, err := uc.redirectSessions.reserve(key)
+		heldDuringClose.Store(errors.Is(err, ErrRedirectInProgress))
+	}
+	uc.redirection = redir
+
+	reservation, err := uc.redirectSessions.reserve(key)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	browser := &disconnectedBrowser{}
+	deviceConnection := &DeviceConnection{
+		Conn:         browser,
+		Mode:         redirectModeKVM,
+		Device:       entityDevice(),
+		ctx:          ctx,
+		cancel:       cancel,
+		lastDataRecv: time.Now(),
+		healthTicker: time.NewTicker(HeartbeatInterval),
+	}
+
+	uc.redirMutex.Lock()
+	uc.redirConnections["test-guid-kvm"] = deviceConnection
+	uc.redirMutex.Unlock()
+
+	uc.redirectSessions.markConnected(reservation, ctx.Done())
+	uc.startConnectionGoroutines(context.Background(), deviceConnection, "test-guid-kvm", reservation)
+
+	require.Eventually(t, func() bool {
+		_, err := uc.redirectSessions.reserve(key)
+
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "reservation must be released once the blocked device read is closed")
+
+	require.True(t, heldDuringClose.Load(), "reservation must be held until teardown completes")
+	require.True(t, browser.closed.Load())
+
+	uc.redirMutex.RLock()
+	defer uc.redirMutex.RUnlock()
+
+	require.Empty(t, uc.redirConnections)
 }

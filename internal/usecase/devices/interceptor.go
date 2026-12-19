@@ -206,14 +206,20 @@ func (uc *UseCase) startConnectionGoroutines(c context.Context, deviceConnection
 
 	// Start cleanup goroutine
 	go func() {
+		<-deviceConnection.ctx.Done()
+
+		// Cancellation alone cannot interrupt a blocked device or browser read.
+		if deviceConnection.Conn != nil {
+			_ = deviceConnection.Conn.Close()
+		}
+
+		uc.redirection.RedirectClose(c, deviceConnection)
+
 		wg.Wait()
-		// All goroutines finished, clean up
+
 		if deviceConnection.healthTicker != nil {
 			deviceConnection.healthTicker.Stop()
 		}
-
-		deviceConnection.cancel()
-		uc.redirection.RedirectClose(c, deviceConnection)
 
 		uc.redirMutex.Lock()
 		delete(uc.redirConnections, key)
