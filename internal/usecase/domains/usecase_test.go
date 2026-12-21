@@ -256,6 +256,18 @@ func TestGetDomainByDomainSuffix(t *testing.T) {
 			err: nil,
 		},
 		{
+			name:         "suffix in another case",
+			domainSuffix: " Test.COM ",
+			tenantID:     "tenant-id-456",
+			mock: func(repo *mocks.MockDomainsRepository) {
+				repo.EXPECT().
+					GetDomainByDomainSuffix(context.Background(), "test.com", "tenant-id-456").
+					Return(&domain, nil)
+			},
+			res: &domainDTO,
+			err: nil,
+		},
+		{
 			name:         "domain not found",
 			domainSuffix: "unknown.com",
 			tenantID:     "tenant-id-456",
@@ -805,6 +817,59 @@ func TestInsert(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInsert_StoresSuffixInLowercase(t *testing.T) {
+	t.Parallel()
+
+	stored := &entity.Domain{
+		ProfileName:                   "new-domain",
+		DomainSuffix:                  "vprodemo.com",
+		ProvisioningCert:              generateTestPFX(),
+		ProvisioningCertStorageFormat: "PEM",
+		ProvisioningCertPassword:      "encrypted",
+		ExpirationDate:                "2033-08-01T07:12:09Z",
+	}
+
+	useCase, repo := domainsTest(t)
+
+	repo.EXPECT().Insert(context.Background(), stored).Return("id", nil)
+	repo.EXPECT().GetByName(context.Background(), stored.ProfileName, "").Return(stored, nil)
+
+	res, err := useCase.Insert(context.Background(), &dto.Domain{
+		ProfileName:                   "new-domain",
+		DomainSuffix:                  " VproDemo.COM ",
+		ProvisioningCert:              generateTestPFX(),
+		ProvisioningCertStorageFormat: "PEM",
+		ProvisioningCertPassword:      "P@ssw0rd",
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, "vprodemo.com", res.DomainSuffix)
+}
+
+func TestUpdate_KeepsStoredSuffixCase(t *testing.T) {
+	t.Parallel()
+
+	useCase, repo := domainsTest(t)
+
+	stored := &entity.Domain{
+		ProfileName:              "vpro",
+		DomainSuffix:             "Example.COM",
+		ProvisioningCertPassword: "encrypted",
+	}
+
+	repo.EXPECT().GetByName(context.Background(), "vpro", "").Return(stored, nil).AnyTimes()
+	repo.EXPECT().Update(context.Background(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, d *entity.Domain) (bool, error) {
+			require.Equal(t, "Example.COM", d.DomainSuffix)
+
+			return true, nil
+		})
+
+	_, err := useCase.Update(context.Background(), &dto.Domain{ProfileName: "vpro", DomainSuffix: "example.com"})
+
+	require.NoError(t, err)
 }
 
 func generateTestPFX() string {
