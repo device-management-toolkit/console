@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
 
@@ -36,25 +37,46 @@ const (
 	// MinAMTVersion - minimum AMT version required for certain features in power capabilities.
 	MinAMTVersion = 9
 
+	passwordFieldKey      = "password"
 	deviceInfoFieldKey    = "deviceinfo"
 	deviceInfoFieldPrefix = deviceInfoFieldKey + "."
 )
 
 // UseCase -.
 type UseCase struct {
-	repo             Repository
-	device           WSMAN
-	redirection      Redirection
-	redirConnections map[string]*DeviceConnection
-	redirMutex       sync.RWMutex // Protects redirConnections map
-	log              logger.Interface
-	safeRequirements security.Cryptor
+	repo              Repository
+	device            WSMAN
+	redirection       Redirection
+	redirConnections  map[string]*DeviceConnection
+	redirMutex        sync.RWMutex // Protects redirConnections map
+	log               logger.Interface
+	safeRequirements  security.Cryptor
+	softDelete        bool          // Delete flags the record instead of removing it
+	guidLookupTimeout time.Duration // cap on the AMT UUID lookup
 }
 
 var ErrAMT = AMTError{Console: consoleerrors.CreateConsoleError("DevicesUseCase")}
 
+// Option adjusts a UseCase at construction.
+type Option func(*UseCase)
+
+// WithSoftDelete makes Delete flag the record instead of removing it, so that
+// adding the same GUID again restores it. Without it Delete removes the record.
+func WithSoftDelete(enabled bool) Option {
+	return func(uc *UseCase) { uc.softDelete = enabled }
+}
+
+// defaultGUIDLookupTimeout caps the AMT UUID lookup when a device is added.
+const defaultGUIDLookupTimeout = 15 * time.Second
+
+// WithGUIDLookupTimeout sets how long adding a device without a guid waits for
+// the device to return its AMT UUID.
+func WithGUIDLookupTimeout(timeout time.Duration) Option {
+	return func(uc *UseCase) { uc.guidLookupTimeout = timeout }
+}
+
 // New -.
-func New(r Repository, d WSMAN, redirection Redirection, log logger.Interface, safeRequirements security.Cryptor) *UseCase {
+func New(r Repository, d WSMAN, redirection Redirection, log logger.Interface, safeRequirements security.Cryptor, opts ...Option) *UseCase {
 	uc := &UseCase{
 		repo:             r,
 		device:           d,
@@ -62,6 +84,12 @@ func New(r Repository, d WSMAN, redirection Redirection, log logger.Interface, s
 		redirConnections: make(map[string]*DeviceConnection),
 		log:              log,
 		safeRequirements: safeRequirements,
+
+		guidLookupTimeout: defaultGUIDLookupTimeout,
+	}
+
+	for _, opt := range opts {
+		opt(uc)
 	}
 	// start up the worker
 	go d.Worker()
@@ -103,6 +131,10 @@ func (uc *UseCase) dtoToEntity(d *dto.Device) (*entity.Device, error) {
 		Password:         d.Password,
 		UseTLS:           d.UseTLS,
 		AllowSelfSigned:  d.AllowSelfSigned,
+		// ID/CreatedDate/LastUpdated are server-managed: set by Insert/Update, not
+		// copied from the DTO. Leaving them zero keeps server-authority structural.
+		ProductType:    d.ProductType,
+		ConnectionType: d.ConnectionType,
 	}
 
 	// Sync the queryable mirror columns from the deviceinfo blob (source of truth).
@@ -161,13 +193,17 @@ var deviceFieldSetters = map[string]func(dst, src *dto.Device){
 	"lastseen":         func(dst, src *dto.Device) { dst.LastSeen = src.LastSeen },
 	"lastdisconnected": func(dst, src *dto.Device) { dst.LastDisconnected = src.LastDisconnected },
 	"username":         func(dst, src *dto.Device) { dst.Username = src.Username },
-	"password":         func(dst, src *dto.Device) { dst.Password = src.Password },
+	passwordFieldKey:   func(dst, src *dto.Device) { dst.Password = src.Password },
 	"mpspassword":      func(dst, src *dto.Device) { dst.MPSPassword = src.MPSPassword },
 	"mebxpassword":     func(dst, src *dto.Device) { dst.MEBXPassword = src.MEBXPassword },
 	"usetls":           func(dst, src *dto.Device) { dst.UseTLS = src.UseTLS },
 	"allowselfsigned":  func(dst, src *dto.Device) { dst.AllowSelfSigned = src.AllowSelfSigned },
 	"certhash":         func(dst, src *dto.Device) { dst.CertHash = src.CertHash },
 	deviceInfoFieldKey: func(dst, src *dto.Device) { dst.DeviceInfo = src.DeviceInfo },
+	// id, createdDate, and lastUpdated are server-managed and intentionally not patchable.
+	// connectionType is validated and, when absent, derived in Update/Insert.
+	"producttype":    func(dst, src *dto.Device) { dst.ProductType = src.ProductType },
+	"connectiontype": func(dst, src *dto.Device) { dst.ConnectionType = src.ConnectionType },
 }
 
 var deviceInfoFieldSetters = map[string]func(dst, src *dto.DeviceInfo){
@@ -194,6 +230,7 @@ var deviceInfoFieldSetters = map[string]func(dst, src *dto.DeviceInfo){
 	"osdistro":             func(dst, src *dto.DeviceInfo) { dst.OSDistro = src.OSDistro },
 	"dnssuffixos":          func(dst, src *dto.DeviceInfo) { dst.DNSSuffixOS = src.DNSSuffixOS },
 	"cpumodel":             func(dst, src *dto.DeviceInfo) { dst.CPUModel = src.CPUModel },
+	"serialnumber":         func(dst, src *dto.DeviceInfo) { dst.SerialNumber = src.SerialNumber },
 	"osipaddress":          func(dst, src *dto.DeviceInfo) { dst.OSIPAddress = src.OSIPAddress },
 	"ethernetadaptercount": func(dst, src *dto.DeviceInfo) { dst.EthernetAdapterCount = src.EthernetAdapterCount },
 	"monitorconnected":     func(dst, src *dto.DeviceInfo) { dst.MonitorConnected = src.MonitorConnected },
@@ -237,7 +274,50 @@ func syncDiscoveryState(info *dto.DeviceInfo) {
 	}
 }
 
+// manageWhenCredentialed moves a Discovered device to Managed when the caller
+// supplies AMT credentials for it. Console then holds the credentials, so the
+// user has chosen to manage it (profile-based activation, the edit device dialog).
+// This is the only place the write-once discovered flag is cleared.
+func manageWhenCredentialed(dst, src *dto.Device, fields map[string]bool) {
+	if !fields[passwordFieldKey] || src.Password == "" {
+		return
+	}
+
+	if dst.DeviceInfo != nil && dst.DeviceInfo.Discovered != nil && *dst.DeviceInfo.Discovered {
+		managed := false
+		dst.DeviceInfo.Discovered = &managed
+	}
+}
+
+// hasEditableField reports whether fields names at least one patchable key.
+// Nested deviceinfo keys always arrive together with their "deviceinfo"
+// parent, so the parent counts only when it came alone (a wholesale replace)
+// or with at least one nested key that is known.
+func hasEditableField(fields map[string]bool) bool {
+	nestedDeviceInfo := false
+
+	for key := range fields {
+		if subfield, nested := strings.CutPrefix(key, deviceInfoFieldPrefix); nested {
+			if _, ok := deviceInfoFieldSetters[subfield]; ok {
+				return true
+			}
+
+			nestedDeviceInfo = true
+
+			continue
+		}
+
+		if _, ok := deviceFieldSetters[key]; ok && key != deviceInfoFieldKey {
+			return true
+		}
+	}
+
+	return fields[deviceInfoFieldKey] && !nestedDeviceInfo
+}
+
 func mergeDeviceFields(dst, src *dto.Device, fields map[string]bool) {
+	defer manageWhenCredentialed(dst, src, fields)
+
 	for key := range fields {
 		if key == deviceInfoFieldKey || strings.HasPrefix(key, deviceInfoFieldPrefix) {
 			continue
@@ -255,7 +335,9 @@ func mergeDeviceFields(dst, src *dto.Device, fields map[string]bool) {
 
 func mergeDeviceInfo(dst, src *dto.Device, fields map[string]bool) {
 	if src.DeviceInfo == nil {
-		dst.DeviceInfo = nil
+		// A client may clear deviceInfo, but not the server-managed
+		// placeholder-guid marker stored in it.
+		dst.DeviceInfo = onlyGUIDMarker(dst.DeviceInfo)
 
 		return
 	}
@@ -286,14 +368,33 @@ func mergeDeviceInfo(dst, src *dto.Device, fields map[string]bool) {
 	}
 }
 
+// onlyGUIDMarker returns what is left of stored once a client clears
+// deviceInfo: the placeholder-guid marker when it is set, otherwise nothing.
+func onlyGUIDMarker(stored *dto.DeviceInfo) *dto.DeviceInfo {
+	if stored == nil || stored.GUIDUnresolved == nil {
+		return nil
+	}
+
+	return &dto.DeviceInfo{GUIDUnresolved: stored.GUIDUnresolved}
+}
+
 // replaceDeviceInfoPreservingImmutable replaces dst.DeviceInfo with src, keeping the
 // stored write-once fields (firstDiscovered/discovered) so they stay immutable.
 func replaceDeviceInfoPreservingImmutable(dst *dto.Device, src *dto.DeviceInfo) {
 	stored := dst.DeviceInfo
 	dst.DeviceInfo = src
 
+	// Server-managed: a client cannot set or clear the placeholder-guid marker.
+	if dst.DeviceInfo != nil {
+		dst.DeviceInfo.GUIDUnresolved = nil
+	}
+
 	if stored == nil {
 		return
+	}
+
+	if dst.DeviceInfo != nil {
+		dst.DeviceInfo.GUIDUnresolved = stored.GUIDUnresolved
 	}
 
 	if stored.FirstDiscovered != nil {
@@ -335,6 +436,15 @@ func (uc *UseCase) entityToDTO(d *entity.Device) (*dto.Device, error) {
 		Username:         d.Username,
 		UseTLS:           d.UseTLS,
 		AllowSelfSigned:  d.AllowSelfSigned,
+		ID:               d.ID,
+		CreatedDate:      d.CreatedDate,
+		LastUpdated:      d.LastUpdated,
+		ProductType:      d.ProductType,
+		ConnectionType:   d.ConnectionType,
+	}
+
+	if deviceInfo != nil && deviceInfo.Discovered != nil && *deviceInfo.Discovered {
+		d1.Management = managementFor(deviceInfo)
 	}
 
 	if d.CertHash != nil {

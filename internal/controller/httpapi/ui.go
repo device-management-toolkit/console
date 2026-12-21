@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log"
@@ -16,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/authsetup"
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
 
@@ -26,6 +28,18 @@ func HasUI() bool {
 	_, err := fs.Stat(content, "ui/index.html")
 
 	return err == nil
+}
+
+func NewLocalSetupHandler(cfg *config.Config, l logger.Interface, manager *authsetup.Manager) http.Handler {
+	handler := gin.New()
+	handler.Use(gin.Recovery())
+
+	setupAPI := authsetup.NewHandler(manager, l)
+	handler.Any("/api/v1/auth/setup", gin.WrapH(setupAPI))
+	handler.Any("/api/v1/auth/setup/status", gin.WrapH(setupAPI))
+	setupUIRoutes(handler, l, cfg)
+
+	return handler
 }
 
 const (
@@ -102,6 +116,13 @@ func spaFallback(staticFiles fs.FS) gin.HandlerFunc {
 			return
 		}
 
+		// Unknown API routes are not client-side routes; answer 404 as the noui build does.
+		if strings.HasPrefix(path, "/api/") {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Not Found"})
+
+			return
+		}
+
 		c.FileFromFS("./", http.FS(staticFiles))
 	}
 }
@@ -114,6 +135,22 @@ func injectConfigToMainJS(l logger.Interface, cfg *config.Config) string {
 		return ""
 	}
 
+	data = applyUIConfig(data, cfg)
+
+	// Write to /tmp
+	permissions := 0o600
+
+	tempFile := filepath.Join(os.TempDir(), "main.js")
+
+	if err := os.WriteFile(tempFile, data, os.FileMode(permissions)); err != nil {
+		log.Fatalf("Could not write modified main.js: %v", err)
+	}
+
+	return tempFile
+}
+
+// applyUIConfig patches the minified environment values in the UI bundle.
+func applyUIConfig(data []byte, cfg *config.Config) []byte {
 	protocol := protocolHTTP
 
 	requireHTTPSReplacement := ",requireHttps:!1"
@@ -126,8 +163,13 @@ func injectConfigToMainJS(l logger.Interface, cfg *config.Config) string {
 		protocol = protocolHTTPS
 	}
 
-	// if there is a clientID, we assume oauth will be configured, so inject UI config values from YAML
-	if cfg.ClientID != "" {
+	// Auth off wins over OAuth: there is no identity provider to send the user to.
+	if cfg.Disabled {
+		data = injectPlaceholders(data, map[string]string{
+			",authDisabled:!1,": ",authDisabled:!0,",
+		})
+	} else if cfg.ClientID != "" {
+		// A clientID means OAuth is configured, so inject the UI values from YAML.
 		strictDiscoveryReplacement := ",strictDiscoveryDocumentValidation:!1"
 		if cfg.Auth.UI.StrictDiscoveryDocumentValidation {
 			strictDiscoveryReplacement = ",strictDiscoveryDocumentValidation:!0"
@@ -148,16 +190,22 @@ func injectConfigToMainJS(l logger.Interface, cfg *config.Config) string {
 		"##CONSOLE_SERVER_API##": consoleServerAPIBase(protocol, cfg.Host, cfg.Port),
 	})
 
-	// Write to /tmp
-	permissions := 0o600
+	// Marshaling a string cannot fail.
+	setupAPIBase, _ := json.Marshal(cfg.SetupAPIBase)                            //nolint:errchkjson // string input
+	signInURL, _ := json.Marshal(consoleSignInURL(protocol, cfg.Host, cfg.Port)) //nolint:errchkjson // string input
 
-	tempFile := filepath.Join(os.TempDir(), "main.js")
+	runtimeConfig := []byte("window.__CONSOLE_SETUP_API__=" + string(setupAPIBase) + ";\n" +
+		"window.__CONSOLE_SIGN_IN_URL__=" + string(signInURL) + ";\n")
 
-	if err := os.WriteFile(tempFile, data, os.FileMode(permissions)); err != nil {
-		log.Fatalf("Could not write modified main.js: %v", err)
+	return append(runtimeConfig, data...)
+}
+
+func consoleSignInURL(protocol, host, port string) string {
+	if isWildcardHost(host) {
+		host = "localhost"
 	}
 
-	return tempFile
+	return protocol + net.JoinHostPort(unbracket(host), port) + "/login"
 }
 
 // Returns "" on wildcard hosts so the UI uses same-origin requests matching the user's URL/SNI.

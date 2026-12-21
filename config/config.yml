@@ -4,6 +4,10 @@ app:
   version: DEVELOPMENT
   encryption_key: ""
   allow_insecure_ciphers: false
+  # CIRA server certificate: RSA size (2048, 3072 or 4096; anything else falls back to 3072) and whether a
+  # stored certificate of a different size is reissued at startup under the existing root.
+  cira_cert_key_size: 3072
+  cira_cert_reissue_enabled: false
 http:
   host: localhost
   port: "8181"
@@ -57,6 +61,12 @@ ea:
   password: ""
 auth:
   disabled: false
+  # config (default) uses auth.adminUsername/auth.adminPassword and the
+  # corresponding AUTH_ADMIN_* environment variables. keyring is opt-in.
+  # In keyring mode, config credentials are decoded but discarded, not used.
+  # All config fields must still have valid types.
+  # Terminal keyring setup allows 3 password-policy attempts and 3 confirmations.
+  secretBackend: config
   adminUsername: standalone
   adminPassword: 
   jwtKey: ""

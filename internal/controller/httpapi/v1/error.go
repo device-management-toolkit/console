@@ -12,6 +12,7 @@ import (
 
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/repoerrors"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
 	wsmanAPI "github.com/device-management-toolkit/console/internal/usecase/devices/wsman"
 	"github.com/device-management-toolkit/console/internal/usecase/domains"
@@ -111,7 +112,8 @@ func handleODataValidationErrors(c *gin.Context, err error) bool {
 	var odataValidationErr *ValidationError
 
 	if !errors.As(err, &odataValidationErr) && !errors.Is(err, ErrInvalidInteger) &&
-		!errors.Is(err, ErrExceedsMaxRange) && !errors.Is(err, ErrNegativeValue) && !errors.Is(err, ErrInvalidBoolean) {
+		!errors.Is(err, ErrExceedsMaxRange) && !errors.Is(err, ErrNegativeValue) && !errors.Is(err, ErrInvalidBoolean) &&
+		!errors.Is(err, ErrInvalidOrderBy) {
 		return false
 	}
 
@@ -218,6 +220,10 @@ func handleTypedErrors(c *gin.Context, err error) {
 // handleSentinelErrors handles well-known sentinel errors that are checked with
 // errors.Is before the typed-error switch. Returns true if the error was handled.
 func handleSentinelErrors(c *gin.Context, err error) bool {
+	if handleAdminAuthErrors(c, err) {
+		return true
+	}
+
 	switch {
 	case errors.Is(err, profiles.ErrCIRADisabled):
 		c.AbortWithStatusJSON(http.StatusBadRequest, response{
@@ -244,6 +250,24 @@ func handleSentinelErrors(c *gin.Context, err error) bool {
 	}
 
 	return false
+}
+
+// handleAdminAuthErrors maps the keyring administrator credential errors.
+func handleAdminAuthErrors(c *gin.Context, err error) bool {
+	switch {
+	case errors.Is(err, adminauth.ErrInvalidCredentials):
+		c.AbortWithStatusJSON(http.StatusUnauthorized, response{Error: loginFailureError, Message: incorrectCredentialsMessage})
+	case errors.Is(err, adminauth.ErrStorageUnavailable):
+		c.AbortWithStatusJSON(http.StatusInternalServerError, response{Error: storageUnavailableMessage, Message: storageUnavailableMessage})
+	case errors.Is(err, adminauth.ErrFieldsRequired), errors.Is(err, adminauth.ErrConfirmationMismatch),
+		errors.Is(err, adminauth.ErrWeakPassword), errors.Is(err, adminauth.ErrSamePassword):
+		msg := err.Error()
+		c.AbortWithStatusJSON(http.StatusBadRequest, response{Error: msg, Message: msg})
+	default:
+		return false
+	}
+
+	return true
 }
 
 // ErrorResponse is the central error handler for the v1 API. It processes an

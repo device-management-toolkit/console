@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ilyakaznacheev/cleanenv"
@@ -23,16 +26,76 @@ var ConsoleConfig *Config
 // TrayMode indicates whether to run with system tray UI.
 var TrayMode bool
 
+// Validation errors for configuration.
 var (
+	ErrSecretsAddrInsecure             = errors.New("SECRETS_ADDR must use HTTPS for non-localhost addresses")
+	ErrSecretsAddrInvalid              = errors.New("invalid SECRETS_ADDR")
+	ErrSecretsAddrMissingScheme        = errors.New("SECRETS_ADDR missing scheme (use https:// for remote hosts or http:// for localhost)")
+	ErrSecretsAddrNoHost               = errors.New("SECRETS_ADDR contains no host")
 	ErrJWTExpirationInvalid            = errors.New("config: auth.jwtExpiration must be at least 1 minute (e.g. 24h) — very short expirations render tokens unusable")
 	ErrRedirectionJWTExpirationInvalid = errors.New("config: auth.redirectionJWTExpiration must be at least 1 minute (e.g. 5m) — very short expirations render redirection tokens unusable")
 	ErrAllowedOriginsEmpty             = errors.New("config: http.allowed_origins must list at least one origin (e.g. https://localhost:8181) — an empty list disables CORS outright and aborts startup")
 	ErrMaxTokenTTLInvalid              = errors.New("config: package.max_token_ttl must be at least 1 minute (e.g. 24h), or 0 to use the default")
 	ErrLocalDirRequired                = errors.New("config: package.local_dir is required when package.disable_fetch is true — set RPC_LOCAL_DIR or local_dir in config.yml")
 	ErrJWTKeyMissing                   = errors.New("config: auth.jwtKey is required — set AUTH_JWT_KEY environment variable or jwtKey in config.yml to a strong secret")
+	ErrAuthSecretBackendInvalid        = errors.New("config: auth.secretBackend must be config or keyring")
 )
 
-const defaultHost = "localhost"
+const (
+	defaultHost         = "localhost"
+	secretBackendConfig = "config"
+)
+
+// DefaultCIRACertKeySize is the CIRA server (leaf) certificate size when app.cira_cert_key_size is
+// missing or unsupported. It is the size Console has always issued, so existing deployments are unchanged.
+// 4096 is the one size accepted by every AMT generation from 12 to 22; 3072 is not accepted by AMT 12.
+const DefaultCIRACertKeySize = 3072
+
+// allowedCIRACertKeySizes are the CIRA server certificate sizes Console can issue.
+var allowedCIRACertKeySizes = []int{2048, 3072, 4096}
+
+// IsAllowedCIRACertKeySize reports whether size is a supported CIRA server certificate size.
+func IsAllowedCIRACertKeySize(size int) bool {
+	return slices.Contains(allowedCIRACertKeySizes, size)
+}
+
+// CertKeySize is app.cira_cert_key_size. Parsing it never fails: a value that is not a number falls back to
+// DefaultCIRACertKeySize with a warning, like any other unsupported value, instead of stopping startup.
+type CertKeySize int
+
+// SetValue parses APP_CIRA_CERT_KEY_SIZE (cleanenv.Setter).
+func (s *CertKeySize) SetValue(raw string) error {
+	s.parse(raw)
+
+	return nil
+}
+
+// UnmarshalYAML parses cira_cert_key_size from the config file.
+func (s *CertKeySize) UnmarshalYAML(unmarshal func(any) error) error {
+	var raw string
+	if err := unmarshal(&raw); err != nil {
+		log.Printf("Warning: app.cira_cert_key_size must be a single number; using %d", DefaultCIRACertKeySize)
+
+		*s = CertKeySize(DefaultCIRACertKeySize)
+
+		return nil
+	}
+
+	s.parse(raw)
+
+	return nil
+}
+
+func (s *CertKeySize) parse(raw string) {
+	size, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		log.Printf("Warning: app.cira_cert_key_size %q is not a number; using %d", raw, DefaultCIRACertKeySize)
+
+		size = DefaultCIRACertKeySize
+	}
+
+	*s = CertKeySize(size)
+}
 
 // DefaultSessionCookieName names the HttpOnly cookie holding the session JWT.
 const DefaultSessionCookieName = "console_session"
@@ -69,6 +132,15 @@ type (
 		EncryptionKey        string `yaml:"encryption_key" env:"APP_ENCRYPTION_KEY"`
 		AllowInsecureCiphers bool   `yaml:"allow_insecure_ciphers" env:"APP_ALLOW_INSECURE_CIPHERS"`
 		DisableCIRA          bool   `yaml:"disable_cira" env:"APP_DISABLE_CIRA"`
+		// CIRACertKeySize is the RSA size of the CIRA server (leaf) certificate: 2048, 3072 or 4096.
+		// The root is always 3072 and is never resized.
+		CIRACertKeySize CertKeySize `yaml:"cira_cert_key_size" env:"APP_CIRA_CERT_KEY_SIZE"`
+		// CIRACertReissueEnabled lets Console replace a stored leaf whose size differs from
+		// CIRACertKeySize at startup, under the existing root. Off by default.
+		CIRACertReissueEnabled bool `yaml:"cira_cert_reissue_enabled" env:"APP_CIRA_CERT_REISSUE_ENABLED"`
+		// SoftDeleteDevices keeps a deleted device's row, flagged, so adding the
+		// same GUID again restores it. Off by default: delete removes the row.
+		SoftDeleteDevices bool `yaml:"soft_delete_devices" env:"APP_SOFT_DELETE_DEVICES"`
 	}
 
 	// HTTP -.
@@ -96,9 +168,10 @@ type (
 
 	// Secrets -.
 	Secrets struct {
-		Address string `yaml:"address" env:"SECRETS_ADDR"`
-		Token   string `yaml:"token" env:"SECRETS_TOKEN"`
-		Path    string `yaml:"path" env:"SECRETS_PATH"`
+		Address      string `yaml:"address" env:"SECRETS_ADDR"`
+		Token        string `yaml:"token" env:"SECRETS_TOKEN"`
+		Path         string `yaml:"path" env:"SECRETS_PATH"`
+		RequireHTTPS bool   `yaml:"require_https" env:"SECRETS_REQUIRE_HTTPS"`
 	}
 
 	// DB -.
@@ -126,8 +199,9 @@ type (
 	// unaffected.
 	Auth struct {
 		Disabled                 bool          `yaml:"disabled" env:"AUTH_DISABLED"`
-		AdminUsername            string        `yaml:"adminUsername" env:"AUTH_ADMIN_USERNAME"`
-		AdminPassword            string        `yaml:"adminPassword" env:"AUTH_ADMIN_PASSWORD"`
+		AdminUsername            string        `yaml:"adminUsername" env:"-"`
+		AdminPassword            string        `yaml:"adminPassword" env:"-"`
+		SecretBackend            string        `yaml:"secretBackend" env:"AUTH_SECRET_BACKEND"`
 		JWTKey                   string        `yaml:"jwtKey" env:"AUTH_JWT_KEY"`
 		JWTExpiration            time.Duration `yaml:"jwtExpiration" env:"AUTH_JWT_EXPIRATION"`
 		RedirectionJWTExpiration time.Duration `yaml:"redirectionJWTExpiration" env:"AUTH_REDIRECTION_JWT_EXPIRATION"`
@@ -139,6 +213,7 @@ type (
 		CookieSecure             bool          `yaml:"cookieSecure" env:"AUTH_COOKIE_SECURE"`
 		CookieSameSite           string        `yaml:"cookieSameSite" env:"AUTH_COOKIE_SAME_SITE"`
 		UI                       UIAuthConfig  `yaml:"ui"`
+		SetupAPIBase             string        `yaml:"-" env:"-"`
 	}
 
 	// UIAuthConfig -.
@@ -207,6 +282,8 @@ func defaultConfig() *Config {
 			EncryptionKey:        "",
 			AllowInsecureCiphers: false,
 			DisableCIRA:          true,
+			CIRACertKeySize:      DefaultCIRACertKeySize,
+			SoftDeleteDevices:    false,
 		},
 		HTTP: HTTP{
 			Host: "",
@@ -247,9 +324,10 @@ func defaultConfig() *Config {
 			Level: "info",
 		},
 		Secrets: Secrets{
-			Address: "http://localhost:8200",
-			Token:   "",
-			Path:    "secret/data/console",
+			Address:      "http://localhost:8200",
+			Token:        "",
+			Path:         "secret/data/console",
+			RequireHTTPS: false,
 		},
 		DB: DB{
 			Provider: "sqlite",
@@ -264,6 +342,7 @@ func defaultConfig() *Config {
 		Auth: Auth{
 			AdminUsername:            "standalone",
 			AdminPassword:            "", // Generated and stored in config on first run if not provided
+			SecretBackend:            secretBackendConfig,
 			JWTKey:                   "",
 			JWTExpiration:            24 * time.Hour,
 			RedirectionJWTExpiration: 5 * time.Minute,
@@ -492,6 +571,21 @@ func loadConfig(configPath string, cfg *Config) error {
 		return err
 	}
 
+	cfg.normalizeCIRACertKeySize()
+
+	if strings.TrimSpace(cfg.ClientID) == "" && cfg.SecretBackend == secretBackendConfig {
+		if value, ok := os.LookupEnv("AUTH_ADMIN_USERNAME"); ok {
+			cfg.AdminUsername = value
+		}
+
+		if value, ok := os.LookupEnv("AUTH_ADMIN_PASSWORD"); ok {
+			cfg.AdminPassword = value
+		}
+	} else {
+		cfg.AdminUsername = ""
+		cfg.AdminPassword = ""
+	}
+
 	if err := ensureJWTKey(configPath, cfg); err != nil {
 		return err
 	}
@@ -499,10 +593,29 @@ func loadConfig(configPath string, cfg *Config) error {
 	return cfg.validate()
 }
 
+// normalizeCIRACertKeySize replaces an unsupported app.cira_cert_key_size with the default rather than
+// failing startup, so a typo cannot stop Console from presenting its existing certificate.
+func (c *Config) normalizeCIRACertKeySize() {
+	if IsAllowedCIRACertKeySize(int(c.CIRACertKeySize)) {
+		return
+	}
+
+	log.Printf(
+		"Warning: app.cira_cert_key_size %d is not one of %v; using %d",
+		c.CIRACertKeySize, allowedCIRACertKeySizes, DefaultCIRACertKeySize,
+	)
+
+	c.CIRACertKeySize = DefaultCIRACertKeySize
+}
+
 // validate checks that all Config values are sane.
 // It returns an error for any setting that would cause a runtime failure or
 // deny all service to legitimate users (e.g. zero/negative JWT expiration).
 func (c *Config) validate() error {
+	if err := c.validateAuthBackend(); err != nil {
+		return err
+	}
+
 	if c.JWTExpiration < time.Minute {
 		return ErrJWTExpirationInvalid
 	}
@@ -527,6 +640,20 @@ func (c *Config) validate() error {
 	// opaque "conflict settings: all origins disabled" on an empty list.
 	if len(c.AllowedOrigins) == 0 {
 		return ErrAllowedOriginsEmpty
+	}
+
+	if c.Address != "" && c.Token != "" {
+		if err := c.validateSecretsAddr(); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) validateAuthBackend() error {
+	if strings.TrimSpace(c.ClientID) == "" && c.SecretBackend != secretBackendConfig && c.SecretBackend != "keyring" {
+		return ErrAuthSecretBackendInvalid
 	}
 
 	return nil
@@ -584,6 +711,42 @@ func NewConfig() (*Config, error) {
 	return ConsoleConfig, nil
 }
 
+// validateSecretsAddr validates the Vault address and warns about remote HTTP.
+func (c *Config) validateSecretsAddr() error {
+	addr := c.Address
+
+	schemeDelimiter := strings.Index(addr, "://")
+	if schemeDelimiter < 0 || strings.IndexAny(addr, "/?#") < schemeDelimiter {
+		return fmt.Errorf("%w: %q", ErrSecretsAddrMissingScheme, addr)
+	}
+
+	parsed, err := url.Parse(addr)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSecretsAddrInvalid, err)
+	}
+
+	// Check for valid scheme (must be http or https)
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("%w: unsupported scheme %q in %q", ErrSecretsAddrInvalid, parsed.Scheme, addr)
+	}
+
+	// Check host is present before checking HTTPS requirement
+	hostname := parsed.Hostname()
+	if hostname == "" {
+		return fmt.Errorf("%w: %q", ErrSecretsAddrNoHost, addr)
+	}
+
+	if parsed.Scheme == "http" && !isLocalhost(hostname) {
+		if c.RequireHTTPS {
+			return fmt.Errorf("%w: %q", ErrSecretsAddrInsecure, addr)
+		}
+
+		log.Print("WARNING: SECRETS_ADDR uses HTTP for a non-localhost Vault; traffic including the Vault token is unencrypted. Set SECRETS_REQUIRE_HTTPS=true to enforce HTTPS.")
+	}
+
+	return nil
+}
+
 // Sentinel errors for port validation.
 var (
 	ErrPortNotNumeric = errors.New("HTTP port (HTTP_PORT) must be a decimal integer")
@@ -602,6 +765,18 @@ func validatePort(port string) error {
 	}
 
 	return nil
+}
+
+func isLocalhost(host string) bool {
+	if strings.EqualFold(strings.TrimSuffix(host, "."), defaultHost) {
+		return true
+	}
+
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+
+	return false
 }
 
 func validateAndSetEncryptionKey(encryptionKey string) error {

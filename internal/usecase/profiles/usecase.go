@@ -573,7 +573,8 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Profile, fields map[string
 		return nil, ErrNotFound
 	}
 
-	if err := uc.replaceProfileWifiConfigs(ctx, d); err != nil {
+	wifiConfigs, err := uc.replaceProfileWifiConfigs(ctx, d)
+	if err != nil {
 		return nil, err
 	}
 
@@ -583,7 +584,7 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Profile, fields map[string
 	}
 
 	d2 := uc.entityToDTO(updatedProfile)
-	d2.WiFiConfigs = d.WiFiConfigs
+	d2.WiFiConfigs = wifiConfigs
 
 	return d2, nil
 }
@@ -614,11 +615,12 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Profile) (*dto.Profile, er
 		return nil, err
 	}
 
-	if err := uc.insertProfileWifiConfigs(ctx, d); err != nil {
+	wifiConfigs, err := uc.insertProfileWifiConfigs(ctx, d)
+	if err != nil {
 		return nil, err
 	}
 
-	return uc.createdProfile(ctx, d)
+	return uc.createdProfile(ctx, d, wifiConfigs)
 }
 
 func (uc *UseCase) validateIEEE8021xProfile(ctx context.Context, d1 *entity.Profile, action string) error {
@@ -668,43 +670,49 @@ func (uc *UseCase) insertProfile(ctx context.Context, d1 *entity.Profile) error 
 	return err
 }
 
-func (uc *UseCase) insertProfileWifiConfigs(ctx context.Context, d *dto.Profile) error {
-	if len(d.WiFiConfigs) > 0 {
-		for _, wifiConfig := range d.WiFiConfigs {
-			wifiConfig.ProfileName = d.ProfileName
-			tmpWifiConfig := wifiConfig // create a new variable to avoid memory aliasing
+// insertProfileWifiConfigs stores the profile's wireless config links under the profile's name
+// and tenant, and returns them as stored.
+func (uc *UseCase) insertProfileWifiConfigs(ctx context.Context, d *dto.Profile) ([]dto.ProfileWiFiConfigs, error) {
+	if len(d.WiFiConfigs) == 0 {
+		return d.WiFiConfigs, nil
+	}
 
-			err := uc.profileWifiConfig.Insert(ctx, &tmpWifiConfig)
-			if err != nil {
-				return err
-			}
+	links := make([]dto.ProfileWiFiConfigs, len(d.WiFiConfigs))
+
+	for i, wifiConfig := range d.WiFiConfigs {
+		wifiConfig.ProfileName = d.ProfileName
+		wifiConfig.TenantID = d.TenantID
+		links[i] = wifiConfig
+
+		if err := uc.profileWifiConfig.Insert(ctx, &links[i]); err != nil {
+			return nil, err
 		}
 	}
 
-	return nil
+	return links, nil
 }
 
 // Always delete; wifi configs are only valid on DHCP profiles.
-func (uc *UseCase) replaceProfileWifiConfigs(ctx context.Context, d *dto.Profile) error {
+func (uc *UseCase) replaceProfileWifiConfigs(ctx context.Context, d *dto.Profile) ([]dto.ProfileWiFiConfigs, error) {
 	if err := uc.profileWifiConfig.DeleteByProfileName(ctx, d.ProfileName, d.TenantID); err != nil {
-		return ErrDatabase.Wrap("replaceProfileWifiConfigs", "uc.profileWifiConfig.DeleteByProfileName", err)
+		return nil, ErrDatabase.Wrap("replaceProfileWifiConfigs", "uc.profileWifiConfig.DeleteByProfileName", err)
 	}
 
 	if !d.DHCPEnabled {
-		return nil
+		return d.WiFiConfigs, nil
 	}
 
 	return uc.insertProfileWifiConfigs(ctx, d)
 }
 
-func (uc *UseCase) createdProfile(ctx context.Context, d *dto.Profile) (*dto.Profile, error) {
+func (uc *UseCase) createdProfile(ctx context.Context, d *dto.Profile, wifiConfigs []dto.ProfileWiFiConfigs) (*dto.Profile, error) {
 	newProfile, err := uc.repo.GetByName(ctx, d.ProfileName, d.TenantID)
 	if err != nil {
 		return nil, err
 	}
 
 	d2 := uc.entityToDTO(newProfile)
-	d2.WiFiConfigs = d.WiFiConfigs
+	d2.WiFiConfigs = wifiConfigs
 
 	return d2, nil
 }

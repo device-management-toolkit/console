@@ -120,7 +120,7 @@ config/                // config.yml, generated certs, package-level config.Conf
 1. `config.NewConfig()` layers defaults (`defaultConfig`) → `config/config.yml` (auto-created on first run) → env vars via `cleanenv`. The resulting `*config.Config` is also stashed in the package-level `config.ConsoleConfig` singleton — that's how middleware/handlers read auth settings without constructor-passing.
 2. `handleSecretsConfig` dials Vault if `SECRETS_ADDR` and `SECRETS_TOKEN` are set. Vault stores the AMT encryption key (`default-security-key`) and domain certificates.
 3. `handleEncryptionKey` tries Vault → OS keyring (`zalando/go-keyring`) → prompts the user to generate. The key is required to encrypt device passwords; losing it makes existing rows unreadable.
-4. `setupCIRACertificates` (only if `APP_DISABLE_CIRA=false`) loads/generates the root + web-server certs that the CIRA listener will present to AMT.
+4. `setupCIRACertificates` (only if `APP_DISABLE_CIRA=false`) loads/generates the root + web-server certs that the CIRA listener will present to AMT. The root is 3072-bit/SHA-384 and is never resized. The leaf (CIRA server certificate) size is `app.cira_cert_key_size` (`APP_CIRA_CERT_KEY_SIZE`: 2048, 3072 or 4096; default and fallback 3072; 4096 is the only size AMT 12–22 all accept). A stored leaf of a different size is served unchanged, with a startup warning, unless `app.cira_cert_reissue_enabled` (`APP_CIRA_CERT_REISSUE_ENABLED`, default `false`) is true, in which case only the leaf is reissued under the existing root.
 5. `app.Run` then constructs:
    - **Repos** via `buildRepos` — switches on `cfg.Provider` (`postgres` | `sqlite` (default) | `mongo`).
    - **Usecases** via `usecase.NewUseCases(repos, log, certStore)` — wires every feature.
@@ -161,6 +161,7 @@ Long-lived CIRA sockets are tracked in-process and surfaced through `devices.Fea
 `NewRouter` (`router.go`) mounts:
 
 - **`POST /api/v1/authorize`** — public, JWT issuance via `v1.LoginRoute`. Signed with `cfg.Auth.JWTKey` (HS256), `exp = cfg.Auth.JWTExpiration` (default 24h). When `cfg.Auth.Disabled` is true, the JWT middleware is bypassed, any credentials are accepted, and the response carries an empty `token` with no cookie — only for local/single-user deployments.
+- **`POST /api/v1/authorize/password`** — protected, registered only for standalone `AUTH_SECRET_BACKEND=keyring` (not with `auth.disabled` or OIDC). Changes the administrator password through `usecases.AdminAuth` (`internal/usecase/adminauth`). Keyring-mode tokens (login, redirection, and rpc-go package tokens) carry a `cred` claim bound to the stored password hash, so a password change revokes all of them. In other modes the route does not exist (404).
 - **`/api/v1/*`** (protected): `/devices`, `/amt/*` (every operation that talks to a live device — power, boot, hwinfo, audit/event log, alarms, certs, KVM screen, link preference, consent…), `/ciracert`.
 - **`/api/v1/admin/*`** (protected): `/domains`, `/ciraconfigs`, `/profiles`, `/wirelessconfigs`, `/ieee8021xconfigs`. These are the **former RPS surface** — configuration objects consumed during activation.
 - **`/api/v2/*`** (protected): currently `/amt/version` and `/amt/features`. v2 is where new shapes go; do not retrofit v1.

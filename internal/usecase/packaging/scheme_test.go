@@ -15,15 +15,12 @@ func TestBuildConfigInputsDerivedSchemeFollowsTLS(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name          string
-		tlsEnabled    bool
-		certFile      string
-		wantPrefix    string
-		wantSkipCerts bool
+		name       string
+		tlsEnabled bool
+		wantPrefix string
 	}{
-		{"tls off yields http", false, "", "http://localhost:8181", false},
-		{"tls on yields https and skips cert check for self-signed", true, "", "https://localhost:8181", true},
-		{"configured cert keeps verification on", true, "/etc/console/tls.crt", "https://localhost:8181", false},
+		{"tls off yields http", false, "http://localhost:8181"},
+		{"tls on yields https", true, "https://localhost:8181"},
 	}
 
 	for _, tt := range tests {
@@ -33,7 +30,7 @@ func TestBuildConfigInputsDerivedSchemeFollowsTLS(t *testing.T) {
 			t.Parallel()
 
 			cfg := newTestConfig("")
-			cfg.TLS = config.TLS{Enabled: tt.tlsEnabled, CertFile: tt.certFile}
+			cfg.TLS = config.TLS{Enabled: tt.tlsEnabled}
 
 			svc := New(cfg, logger.New("error"))
 
@@ -47,55 +44,6 @@ func TestBuildConfigInputsDerivedSchemeFollowsTLS(t *testing.T) {
 
 			if !strings.HasPrefix(in.AuthEndpoint, tt.wantPrefix) {
 				t.Errorf("AuthEndpoint = %q, want prefix %q", in.AuthEndpoint, tt.wantPrefix)
-			}
-
-			if in.SkipCertCheck != tt.wantSkipCerts {
-				t.Errorf("SkipCertCheck = %v, want %v", in.SkipCertCheck, tt.wantSkipCerts)
-			}
-		})
-	}
-}
-
-// A server URL from the request still points at this listener, so a
-// self-signed cert must keep the cert check off.
-func TestBuildConfigInputsServerURLFollowsTLSCert(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name          string
-		certFile      string
-		wantSkipCerts bool
-	}{
-		{"self-signed cert skips cert check", "", true},
-		{"configured cert keeps verification on", "/etc/console/tls.crt", false},
-	}
-
-	for _, tt := range tests {
-		tt := tt
-
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg := newTestConfig("")
-			cfg.TLS = config.TLS{Enabled: true, CertFile: tt.certFile}
-
-			svc := New(cfg, logger.New("error"))
-
-			in, err := svc.buildConfigInputs(dto.PackageRequest{
-				Command:   "activate",
-				Auth:      dto.PackageAuth{Mode: "userpass"},
-				ServerURL: "https://console.example.com",
-			}, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if in.AuthEndpoint != "https://console.example.com/api/v1/authorize" {
-				t.Errorf("AuthEndpoint = %q", in.AuthEndpoint)
-			}
-
-			if in.SkipCertCheck != tt.wantSkipCerts {
-				t.Errorf("SkipCertCheck = %v, want %v", in.SkipCertCheck, tt.wantSkipCerts)
 			}
 		})
 	}
