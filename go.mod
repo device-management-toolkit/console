@@ -11,7 +11,7 @@ require (
 	github.com/device-management-toolkit/go-wsman-messages/v2 v2.52.2
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/gin-contrib/cors v1.7.11
-	github.com/gin-contrib/pprof v1.5.8
+	github.com/gin-contrib/pprof v1.5.9
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-fuego/fuego v0.21.0
 	github.com/go-playground/validator/v10 v10.30.6
