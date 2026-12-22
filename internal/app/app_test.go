@@ -1,10 +1,12 @@
 package app
 
 import (
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -260,58 +262,66 @@ func TestSetupHTTPHandlerDropsCredentialsUnderWildcard(t *testing.T) {
 	require.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"))
 }
 
-func TestRun(t *testing.T) { //nolint:tparallel // t.Setenv is incompatible with t.Parallel, so this test can't mark itself parallel even though its subtest does
-	t.Setenv("AUTH_JWT_KEY", "test-jwt-key")
+//nolint:paralleltest // Run changes global log writers and Gin mode; t.Setenv isolates SQLite storage.
+func TestRun(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("HOME", configDir)
+	t.Setenv("APPDATA", configDir)
+	t.Setenv("GIN_MODE", "release")
+	t.Setenv("ENABLE_PPROF", "false")
 
-	ctrl := gomock.NewController(t)
+	dbDir, err := os.UserConfigDir()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(dbDir, "device-management-toolkit"), 0o700))
 
-	t.Cleanup(ctrl.Finish)
-	defer ctrl.Finish()
+	previousWriter, previousErrorWriter, previousMode := gin.DefaultWriter, gin.DefaultErrorWriter, gin.Mode()
+	previousLogWriter, previousLogFlags := log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		gin.DefaultWriter, gin.DefaultErrorWriter = previousWriter, previousErrorWriter
+		gin.SetMode(previousMode)
+		log.SetOutput(previousLogWriter)
+		log.SetFlags(previousLogFlags)
+	})
 
-	mockDB := mocks.NewMockDB(ctrl)
-	mockHTTPServer := mocks.NewMockHTTPServer(ctrl)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, listener.Close()) })
 
-	cfg, _ := config.NewConfig()
-	cfg.Provider = ProviderPostgres
-	cfg.DB.URL = "postgres://testuser:testpass@localhost/testdb"
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
 
-	tests := []struct {
-		name       string
-		setupMocks func()
-		setupEnv   func()
-		cfg        *config.Config
-		expectFunc func(t *testing.T)
-	}{
-		{
-			name: "Successful run and shutdown",
-			setupMocks: func() {
-				mockDB.EXPECT().Close().Return(nil).Times(1)
-				mockHTTPServer.EXPECT().Notify().Return(make(chan error)).Times(1)
-				mockHTTPServer.EXPECT().Shutdown().Return(nil).Times(1)
-			},
-			setupEnv: func() {
-				os.Setenv("GIN_MODE", "release")
-			},
-			cfg: cfg,
-			expectFunc: func(_ *testing.T) {
-				go func() {
-					Run(cfg, logger.New("info"), nil)
-				}()
-			},
-		},
-	}
+	cfg := &config.Config{}
+	cfg.Provider = ProviderSQLite
+	cfg.Host, cfg.Port = host, port
+	cfg.AllowedOrigins = []string{"http://localhost"}
+	cfg.Disabled = true
+	cfg.DisableCIRA = true
 
-	for _, tc := range tests {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	previousConfig := config.ConsoleConfig
+	config.ConsoleConfig = cfg
+	t.Cleanup(func() { config.ConsoleConfig = previousConfig })
 
-			tc.setupEnv()
-			tc.setupMocks()
+	mockLog := mocks.NewMockLogger(gomock.NewController(t))
+	mockLog.EXPECT().Info(gomock.Any(), gomock.Any()).AnyTimes()
+	mockLog.EXPECT().Warn(gomock.Any(), gomock.Any()).AnyTimes()
+	mockLog.EXPECT().Error(gomock.AssignableToTypeOf("")).AnyTimes()
+	mockLog.EXPECT().Error(gomock.Cond(func(message any) bool {
+		_, ok := message.(error)
 
-			tc.expectFunc(t)
-		})
-	}
+		return ok
+	})).Do(func(message any, _ ...any) {
+		runErr, ok := message.(error)
+		require.True(t, ok)
+		require.ErrorContains(t, runErr, "app - Run - httpServer.Notify")
+
+		var listenErr *net.OpError
+		require.ErrorAs(t, runErr, &listenErr)
+		require.Equal(t, "listen", listenErr.Op)
+	})
+
+	Run(cfg, mockLog, nil)
+	require.Equal(t, Version, cfg.Version)
 }
 
 func TestNewAuthSetupServer(t *testing.T) {

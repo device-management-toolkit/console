@@ -276,6 +276,14 @@ func handleSecretsConfig(cfg *config.Config) (encryptionKeyStore, error) {
 }
 
 func handleEncryptionKey(cfg *config.Config, remoteStorage encryptionKeyStore) error {
+	localStorage := security.NewKeyRingStorage(keyringServiceName)
+
+	return handleEncryptionKeyWithLocalStorage(cfg, remoteStorage, localStorage, func() string {
+		return handleKeyNotFound(security.Crypto{}, remoteStorage, localStorage)
+	})
+}
+
+func handleEncryptionKeyWithLocalStorage(cfg *config.Config, remoteStorage encryptionKeyStore, localStorage security.Storager, generate func() string) error {
 	// If encryption key is already provided via config/env, use it and sync it to Vault
 	if cfg.EncryptionKey != "" {
 		log.Println("Encryption key loaded from environment")
@@ -287,7 +295,16 @@ func handleEncryptionKey(cfg *config.Config, remoteStorage encryptionKeyStore) e
 	// Try remote storage first
 	done, err := tryRemoteStorage(cfg, remoteStorage)
 	if err != nil {
-		return err
+		if tryLocalStorage(cfg, localStorage) {
+			checkStoredEncryptionKey(cfg.EncryptionKey, "local keyring")
+			log.Printf("Warning: %v; using encryption key from local keyring", err)
+
+			return nil
+		}
+
+		log.Printf("Warning: %v", err)
+
+		return initializeLocalEncryptionKey(cfg, remoteStorage, localStorage, generate)
 	}
 
 	if done {
@@ -296,11 +313,7 @@ func handleEncryptionKey(cfg *config.Config, remoteStorage encryptionKeyStore) e
 		return nil
 	}
 
-	localStorage := security.NewKeyRingStorage("device-management-toolkit")
-
-	return initializeLocalEncryptionKey(cfg, remoteStorage, localStorage, func() string {
-		return handleKeyNotFound(security.Crypto{}, remoteStorage, localStorage)
-	})
+	return initializeLocalEncryptionKey(cfg, remoteStorage, localStorage, generate)
 }
 
 func initializeLocalEncryptionKey(cfg *config.Config, remoteStorage encryptionKeyStore, localStorage security.Storager, generate func() string) error {
@@ -313,11 +326,13 @@ func initializeLocalEncryptionKey(cfg *config.Config, remoteStorage encryptionKe
 
 		stored, err := getOrCreateRemoteKey(remoteStorage, cfg.EncryptionKey)
 		if err != nil {
-			return fmt.Errorf("sync local encryption key: %w", err)
+			log.Printf("Warning: sync local encryption key: %v; using encryption key from local keyring", err)
+
+			return nil
 		}
 
 		if stored != cfg.EncryptionKey {
-			return ErrEncryptionKeyMismatch
+			return fmt.Errorf("%w: restarting may load the secret store key and make existing device credentials unreadable; set APP_ENCRYPTION_KEY to the original key used to encrypt device credentials before restarting", ErrEncryptionKeyMismatch)
 		}
 
 		return nil

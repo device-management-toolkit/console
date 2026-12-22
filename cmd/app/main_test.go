@@ -538,7 +538,6 @@ func TestRemoteEncryptionKeyRead(t *testing.T) {
 			found, err := tryRemoteStorage(cfg, tt.store)
 			if tt.wantError != nil {
 				require.ErrorIs(t, err, tt.wantError)
-				require.ErrorIs(t, handleEncryptionKey(&config.Config{}, tt.store), tt.wantError)
 			} else {
 				require.NoError(t, err)
 			}
@@ -625,16 +624,49 @@ func TestEncryptionKeyStoreRequiresAtomicInitialization(t *testing.T) {
 	assert.Implements(t, (*encryptionKeyStore)(nil), &vault.Client{})
 }
 
-func TestHandleEncryptionKey_RemoteReadFailureDoesNotWrite(t *testing.T) {
+func TestHandleEncryptionKey_RemoteReadFailure(t *testing.T) {
 	t.Parallel()
 
-	readErr := errors.New("read failed")
-	store := &mockCredentialStore{errMap: map[string]error{"default-security-key": readErr}}
-	cfg := &config.Config{}
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
 
-	require.ErrorIs(t, handleEncryptionKey(cfg, store), readErr)
-	assert.Empty(t, cfg.EncryptionKey)
-	assert.Empty(t, store.values)
+	readErr := errors.New("read failed")
+	tests := []struct {
+		name          string
+		local         *mockCredentialStore
+		wantError     error
+		wantGenerated bool
+	}{
+		{name: "uses local key", local: &mockCredentialStore{values: map[string]string{"default-security-key": key}}},
+		{name: "missing local key", local: &mockCredentialStore{}, wantError: readErr, wantGenerated: true},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &mockCredentialStore{errMap: map[string]error{"default-security-key": readErr}}
+			cfg := &config.Config{}
+			generated := false
+
+			err := handleEncryptionKeyWithLocalStorage(cfg, store, tt.local, func() string {
+				generated = true
+
+				return "new-key"
+			})
+			if tt.wantError != nil {
+				require.ErrorIs(t, err, tt.wantError)
+				assert.ErrorContains(t, err, "save generated encryption key")
+				assert.Empty(t, cfg.EncryptionKey)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, key, cfg.EncryptionKey)
+			}
+
+			assert.Equal(t, tt.wantGenerated, generated)
+			assert.Empty(t, store.values)
+		})
+	}
 }
 
 func TestInitializeLocalEncryptionKeyUsesExistingRemoteKey(t *testing.T) {
@@ -661,7 +693,6 @@ func TestInitializeLocalEncryptionKeyRecoversFromLocalKeyring(t *testing.T) {
 		name          string
 		remote        *mockCredentialStore
 		wantError     error
-		wantErrorText string
 		wantRemoteKey string
 	}{
 		{name: "local only"},
@@ -675,10 +706,12 @@ func TestInitializeLocalEncryptionKeyRecoversFromLocalKeyring(t *testing.T) {
 			wantRemoteKey: key,
 		},
 		{
-			name:          "remote read failure",
-			remote:        &mockCredentialStore{errMap: map[string]error{"default-security-key": readErr}},
-			wantError:     readErr,
-			wantErrorText: "sync local encryption key",
+			name:   "remote read failure",
+			remote: &mockCredentialStore{errMap: map[string]error{"default-security-key": readErr}},
+		},
+		{
+			name:   "remote write failure",
+			remote: &mockCredentialStore{errMap: map[string]error{"default-security-key:set": writeErr}},
 		},
 		{
 			name: "reject conflicting remote key",
@@ -706,10 +739,11 @@ func TestInitializeLocalEncryptionKeyRecoversFromLocalKeyring(t *testing.T) {
 			err := initializeLocalEncryptionKey(cfg, remote, local, func() string { return "unused" })
 			if tt.wantError != nil {
 				require.ErrorIs(t, err, tt.wantError)
-
-				if tt.wantErrorText != "" {
-					assert.ErrorContains(t, err, tt.wantErrorText)
-				}
+				assert.ErrorContains(t, err, "restarting may load the secret store key")
+				assert.ErrorContains(t, err, "make existing device credentials unreadable")
+				assert.ErrorContains(t, err, "set APP_ENCRYPTION_KEY to the original key")
+				assert.NotContains(t, err.Error(), key)
+				assert.NotContains(t, err.Error(), tt.wantRemoteKey)
 			} else {
 				require.NoError(t, err)
 				assert.Equal(t, key, cfg.EncryptionKey)
@@ -722,6 +756,26 @@ func TestInitializeLocalEncryptionKeyRecoversFromLocalKeyring(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandleEncryptionKey_LocalKeyWhenRemoteWriteFails(t *testing.T) {
+	t.Parallel()
+
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	remote := &mockCredentialStore{errMap: map[string]error{"default-security-key:set": errors.New("permission denied")}}
+	local := &mockCredentialStore{values: map[string]string{"default-security-key": key}}
+	cfg := &config.Config{}
+
+	err := handleEncryptionKeyWithLocalStorage(cfg, remote, local, func() string {
+		t.Fatal("must not generate a key")
+
+		return ""
+	})
+	require.NoError(t, err)
+	assert.Equal(t, key, cfg.EncryptionKey)
+	assert.Equal(t, key, local.values["default-security-key"])
+	assert.Empty(t, remote.values)
 }
 
 func TestSaveEncryptionKeySource(t *testing.T) {
