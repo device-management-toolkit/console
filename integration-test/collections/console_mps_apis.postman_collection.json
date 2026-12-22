@@ -4940,29 +4940,25 @@
 		},
 		{
 			"name": "Login rate limit (opt-in)",
-			"description": "Opt-in: set enableLoginRateLimitTests=true in the environment and run against a server with auth enabled (auth.disabled=false). Limits apply per client IP, so these requests lock out the runner's IP for 15 minutes; keep this folder last and restart the server or wait out the window before re-running. Skipped otherwise, including in auth-disabled CI.",
+			"description": "Opt-in: set enableLoginRateLimitTests=true in the environment and run against a server with auth enabled (auth.disabled=false). Limits apply per client IP, so these requests lock out the runner's IP for 15 minutes; keep this folder last and restart the server or wait out the window before re-running. Without that variable each request only asserts the auth-disabled response (200), so this folder is safe in auth-disabled CI.",
 			"item": [
 				{
 					"name": "Failed login attempt 1 of 5 returns 401",
 					"event": [
 						{
-							"listen": "prerequest",
-							"script": {
-								"exec": [
-									"if (pm.environment.get(\"enableLoginRateLimitTests\") !== \"true\") {",
-									"    pm.execution.skipRequest();",
-									"}"
-								],
-								"type": "text/javascript"
-							}
-						},
-						{
 							"listen": "test",
 							"script": {
 								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
 									"pm.test(\"Status code is 401\", function () {",
 									"    pm.response.to.have.status(401);",
-									"});"
+									"});",
+									"}"
 								],
 								"type": "text/javascript"
 							}
@@ -5005,23 +5001,19 @@
 					"name": "Failed login attempt 2 of 5 returns 401",
 					"event": [
 						{
-							"listen": "prerequest",
-							"script": {
-								"exec": [
-									"if (pm.environment.get(\"enableLoginRateLimitTests\") !== \"true\") {",
-									"    pm.execution.skipRequest();",
-									"}"
-								],
-								"type": "text/javascript"
-							}
-						},
-						{
 							"listen": "test",
 							"script": {
 								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
 									"pm.test(\"Status code is 401\", function () {",
 									"    pm.response.to.have.status(401);",
-									"});"
+									"});",
+									"}"
 								],
 								"type": "text/javascript"
 							}
@@ -5064,23 +5056,19 @@
 					"name": "Failed login attempt 3 of 5 returns 401",
 					"event": [
 						{
-							"listen": "prerequest",
-							"script": {
-								"exec": [
-									"if (pm.environment.get(\"enableLoginRateLimitTests\") !== \"true\") {",
-									"    pm.execution.skipRequest();",
-									"}"
-								],
-								"type": "text/javascript"
-							}
-						},
-						{
 							"listen": "test",
 							"script": {
 								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
 									"pm.test(\"Status code is 401\", function () {",
 									"    pm.response.to.have.status(401);",
-									"});"
+									"});",
+									"}"
 								],
 								"type": "text/javascript"
 							}
@@ -5123,23 +5111,19 @@
 					"name": "Failed login attempt 4 of 5 returns 401",
 					"event": [
 						{
-							"listen": "prerequest",
-							"script": {
-								"exec": [
-									"if (pm.environment.get(\"enableLoginRateLimitTests\") !== \"true\") {",
-									"    pm.execution.skipRequest();",
-									"}"
-								],
-								"type": "text/javascript"
-							}
-						},
-						{
 							"listen": "test",
 							"script": {
 								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
 									"pm.test(\"Status code is 401\", function () {",
 									"    pm.response.to.have.status(401);",
-									"});"
+									"});",
+									"}"
 								],
 								"type": "text/javascript"
 							}
@@ -5182,23 +5166,19 @@
 					"name": "Failed login attempt 5 of 5 returns 401",
 					"event": [
 						{
-							"listen": "prerequest",
-							"script": {
-								"exec": [
-									"if (pm.environment.get(\"enableLoginRateLimitTests\") !== \"true\") {",
-									"    pm.execution.skipRequest();",
-									"}"
-								],
-								"type": "text/javascript"
-							}
-						},
-						{
 							"listen": "test",
 							"script": {
 								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
 									"pm.test(\"Status code is 401\", function () {",
 									"    pm.response.to.have.status(401);",
-									"});"
+									"});",
+									"}"
 								],
 								"type": "text/javascript"
 							}
@@ -5241,26 +5221,22 @@
 					"name": "Failed login attempt 6 is rate limited (429)",
 					"event": [
 						{
-							"listen": "prerequest",
-							"script": {
-								"exec": [
-									"if (pm.environment.get(\"enableLoginRateLimitTests\") !== \"true\") {",
-									"    pm.execution.skipRequest();",
-									"}"
-								],
-								"type": "text/javascript"
-							}
-						},
-						{
 							"listen": "test",
 							"script": {
 								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
 									"pm.test(\"Status code is 429\", function () {",
 									"    pm.response.to.have.status(429);",
 									"});",
-									"pm.test(\"Error is rate_limited\", function () {",
-									"    pm.expect(pm.response.json().error).to.equal(\"rate_limited\");",
-									"});"
+									"    pm.test(\"Error is rate_limited\", function () {",
+									"        pm.expect(pm.response.json().error).to.equal(\"rate_limited\");",
+									"    });",
+									"}"
 								],
 								"type": "text/javascript"
 							}
@@ -5303,26 +5279,22 @@
 					"name": "Correct credentials while blocked return 429",
 					"event": [
 						{
-							"listen": "prerequest",
-							"script": {
-								"exec": [
-									"if (pm.environment.get(\"enableLoginRateLimitTests\") !== \"true\") {",
-									"    pm.execution.skipRequest();",
-									"}"
-								],
-								"type": "text/javascript"
-							}
-						},
-						{
 							"listen": "test",
 							"script": {
 								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
 									"pm.test(\"Status code is 429\", function () {",
 									"    pm.response.to.have.status(429);",
 									"});",
-									"pm.test(\"Error is rate_limited\", function () {",
-									"    pm.expect(pm.response.json().error).to.equal(\"rate_limited\");",
-									"});"
+									"    pm.test(\"Error is rate_limited\", function () {",
+									"        pm.expect(pm.response.json().error).to.equal(\"rate_limited\");",
+									"    });",
+									"}"
 								],
 								"type": "text/javascript"
 							}
