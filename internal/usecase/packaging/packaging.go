@@ -3,9 +3,11 @@ package packaging
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +48,38 @@ type Service struct {
 	cfg        *config.Config
 	l          logger.Interface
 	githubBase string
+	tags       CredentialTagger
+	certRoots  *x509.CertPool // trust roots for Console's own cert; nil is the system pool
+	// servedCert is the chain Console serves, read once like the listener does.
+	servedCert []*x509.Certificate
+}
+
+// CredentialTagger returns the tag that binds a token to the stored administrator
+// password. It is set only for the standalone keyring backend.
+type CredentialTagger interface {
+	Tag() (string, error)
+}
+
+// WithCredentialTags binds minted auth tokens to the stored administrator password.
+func (s *Service) WithCredentialTags(t CredentialTagger) *Service {
+	s.tags = t
+
+	return s
+}
+
+// credentialTag returns the credential binding for minted tokens, or "" when
+// no tagger is set (every backend except standalone keyring).
+func (s *Service) credentialTag() (string, error) {
+	if s.tags == nil {
+		return "", nil
+	}
+
+	tag, err := s.tags.Tag()
+	if err != nil {
+		return "", fmt.Errorf("credential tag: %w", err)
+	}
+
+	return tag, nil
 }
 
 // New constructs a Service with the default GitHub API base URL.
@@ -54,6 +88,7 @@ func New(cfg *config.Config, l logger.Interface) *Service {
 		cfg:        cfg,
 		l:          l,
 		githubBase: githubDefaultBase,
+		servedCert: loadServedCert(cfg.TLS.CertFile),
 	}
 }
 
@@ -253,9 +288,14 @@ func (s *Service) buildConfigInputs(req dto.PackageRequest, tenantID string) (co
 		base = fmt.Sprintf("%s://%s:%s", listenerScheme(s.cfg.TLS.Enabled), host, s.cfg.Port)
 	}
 
-	// Without a configured cert the listener serves a generated self-signed one,
-	// which rpc-go cannot chain to a trusted root.
-	skipCertCheck := s.cfg.TLS.Enabled && s.cfg.TLS.CertFile == ""
+	// rpc-go checks Console's cert only when Console serves TLS; skip that check
+	// unless the cert would pass it for the host the package points at.
+	host := ""
+	if u, err := url.Parse(base); err == nil {
+		host = u.Hostname()
+	}
+
+	skipCertCheck := s.cfg.TLS.Enabled && !servedCertTrusted(s.servedCert, host, s.certRoots)
 
 	in := configInputs{
 		AuthEndpoint:    base + "/api/v1/authorize",
@@ -263,10 +303,12 @@ func (s *Service) buildConfigInputs(req dto.PackageRequest, tenantID string) (co
 		ExportBase:      base,
 		TenantID:        tenantID,
 		SkipCertCheck:   skipCertCheck,
+		AuthDisabled:    s.cfg.Disabled,
 	}
 
-	// With auth disabled the server accepts requests without a token, so none is minted.
-	if req.Auth.Mode == authModeToken && !s.cfg.Disabled {
+	// With auth disabled the server accepts requests without a token, so none is minted;
+	// a health check package carries no credentials at all.
+	if req.Auth.Mode == authModeToken && !s.cfg.Disabled && req.Command != commandHealth {
 		// The OIDC verifier rejects Console-signed tokens.
 		if s.cfg.ClientID != "" {
 			return configInputs{}, ErrTokenModeUnsupported
@@ -277,7 +319,12 @@ func (s *Service) buildConfigInputs(req dto.PackageRequest, tenantID string) (co
 			return configInputs{}, ttlErr
 		}
 
-		tok, mintErr := mintToken(s.cfg.JWTKey, ttl)
+		credentialTag, tagErr := s.credentialTag()
+		if tagErr != nil {
+			return configInputs{}, tagErr
+		}
+
+		tok, mintErr := mintToken(s.cfg.JWTKey, credentialTag, ttl)
 		if mintErr != nil {
 			return configInputs{}, fmt.Errorf("mint token: %w", mintErr)
 		}

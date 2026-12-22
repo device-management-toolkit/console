@@ -21,6 +21,7 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/mocks"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 )
 
 var (
@@ -93,7 +94,7 @@ func TestWebSocketHandler(t *testing.T) {
 			}
 
 			r := gin.Default()
-			RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader)
+			RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader, nil)
 
 			req := httptest.NewRequest(http.MethodGet, "/relay/webrelay.ashx?host=someHost&mode=someMode", http.NoBody)
 			w := httptest.NewRecorder()
@@ -125,7 +126,7 @@ func TestWebSocketHandlerRedirectErrorClosesWebSocket(t *testing.T) {
 	mockLogger.EXPECT().Error(ErrRedirect, "http - devices - v1 - redirect")
 
 	r := gin.Default()
-	RegisterRoutes(r, mockLogger, mockFeature, &websocket.Upgrader{})
+	RegisterRoutes(r, mockLogger, mockFeature, &websocket.Upgrader{}, nil)
 	server := httptest.NewServer(r)
 	t.Cleanup(server.Close)
 
@@ -180,7 +181,7 @@ func TestWebSocketHandlerDeviceBinding(t *testing.T) {
 		mockLogger.EXPECT().Warn("redirection token not authorized for requested device", "host", "deviceB")
 
 		r := gin.Default()
-		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader)
+		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/relay/webrelay.ashx?host=deviceB&mode=kvm", http.NoBody)
 		req.Header.Set("Sec-Websocket-Protocol", tokenFor("deviceA"))
@@ -198,7 +199,7 @@ func TestWebSocketHandlerDeviceBinding(t *testing.T) {
 		mockLogger.EXPECT().Warn("redirection token not authorized for requested device", "host", "deviceA")
 
 		r := gin.Default()
-		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader)
+		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/relay/webrelay.ashx?host=deviceA&mode=kvm", http.NoBody)
 		req.Header.Set("Sec-Websocket-Protocol", tokenFor("")) // no deviceId == login token
@@ -216,7 +217,7 @@ func TestWebSocketHandlerDeviceBinding(t *testing.T) {
 		mockLogger.EXPECT().Warn("redirection token not authorized for requested device", "host", "")
 
 		r := gin.Default()
-		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader)
+		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/relay/webrelay.ashx?mode=kvm", http.NoBody)
 		req.Header.Set("Sec-Websocket-Protocol", tokenFor("")) // no deviceId, no host
@@ -240,7 +241,7 @@ func TestWebSocketHandlerDeviceBinding(t *testing.T) {
 		mockLogger.EXPECT().Debug("KVM_TIMING: Total connection time", "duration_ms", gomock.Any(), "mode", "kvm")
 
 		r := gin.Default()
-		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader)
+		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/relay/webrelay.ashx?host=deviceA&mode=kvm", http.NoBody)
 		req.Header.Set("Sec-Websocket-Protocol", tokenFor("deviceA"))
@@ -264,7 +265,7 @@ func TestWebSocketHandlerDeviceBinding(t *testing.T) {
 		mockLogger.EXPECT().Debug("KVM_TIMING: Total connection time", "duration_ms", gomock.Any(), "mode", "kvm")
 
 		r := gin.Default()
-		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader)
+		RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/relay/webrelay.ashx?host=DeviceA&mode=kvm", http.NoBody)
 		req.Header.Set("Sec-Websocket-Protocol", tokenFor("devicea"))
@@ -321,7 +322,7 @@ func TestWebSocketHandlerRealUpgrader(t *testing.T) { //nolint:paralleltest // s
 	upgrader := &websocket.Upgrader{ReadBufferSize: 1024, WriteBufferSize: 1024}
 
 	r := gin.New()
-	RegisterRoutes(r, mockLogger, mockFeature, upgrader)
+	RegisterRoutes(r, mockLogger, mockFeature, upgrader, nil)
 
 	// srv.Close does not wait for hijacked connections, so track handlers until they return.
 	var inFlight sync.WaitGroup
@@ -460,7 +461,7 @@ func TestWebSocketHandlerTokenValidation(t *testing.T) {
 			mockLogger := mocks.NewMockLogger(ctrl)
 
 			r := gin.Default()
-			RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader)
+			RegisterRoutes(r, mockLogger, mockFeature, mockUpgrader, nil)
 
 			req := httptest.NewRequest(http.MethodGet, "/relay/webrelay.ashx?host=deviceA&mode=kvm", http.NoBody)
 			if tc.token != "" {
@@ -473,4 +474,44 @@ func TestWebSocketHandlerTokenValidation(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, w.Code)
 		})
 	}
+}
+
+type stubAdminAuth struct {
+	adminauth.Feature
+	valid bool
+}
+
+func (s stubAdminAuth) Valid(string) bool { return s.valid }
+
+// TestWebSocketHandlerRejectsTokensFromBeforePasswordChange covers keyring mode,
+// where a redirection token must still match the stored password.
+func TestWebSocketHandlerRejectsTokensFromBeforePasswordChange(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+
+	t.Setenv("AUTH_JWT_KEY", "test-jwt-key")
+
+	_, err := config.NewConfig()
+	require.NoError(t, err)
+
+	config.ConsoleConfig.Disabled = false
+
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"exp":      time.Now().Add(5 * time.Minute).Unix(),
+		"deviceId": "deviceA",
+		"cred":     "old-tag",
+	}).SignedString([]byte(config.ConsoleConfig.JWTKey))
+	require.NoError(t, err)
+
+	r := gin.Default()
+	RegisterRoutes(r, mocks.NewMockLogger(ctrl), mocks.NewMockDeviceManagementFeature(ctrl),
+		mocks.NewMockUpgrader(ctrl), stubAdminAuth{valid: false})
+
+	req := httptest.NewRequest(http.MethodGet, "/relay/webrelay.ashx?host=deviceA&mode=kvm", http.NoBody)
+	req.Header.Set("Sec-Websocket-Protocol", token)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }

@@ -72,6 +72,7 @@ services:
       DB_PROVIDER: "${DB_PROVIDER:-postgres}"
       DB_URL: "${DB_URL:-postgres://postgresadmin:admin123@postgres:5432/rpsdb}"
       AUTH_DISABLED: true
+      APP_SOFT_DELETE_DEVICES: "true" # exercised by the Postman collection
     ports:
       - '${CONSOLE_HOST:-127.0.0.1}:8181:8181'
     depends_on:

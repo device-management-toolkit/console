@@ -3,8 +3,10 @@ package v1
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,7 +15,9 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi/middleware"
+	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
 	"github.com/device-management-toolkit/console/pkg/consoleerrors"
 	"github.com/device-management-toolkit/console/pkg/logger"
@@ -25,12 +29,14 @@ const authDisabledRedirectionToken = "direct"
 type deviceRoutes struct {
 	t devices.Feature
 	l logger.Interface
+	// a is nil unless the standalone keyring backend is active.
+	a adminauth.Feature
 }
 
 var ErrValidationDevices = dto.NotValidError{Console: consoleerrors.CreateConsoleError("ProfileAPI")}
 
-func NewDeviceRoutes(handler *gin.RouterGroup, t devices.Feature, l logger.Interface) {
-	r := &deviceRoutes{t, l}
+func NewDeviceRoutes(handler *gin.RouterGroup, t devices.Feature, l logger.Interface, a adminauth.Feature) {
+	r := &deviceRoutes{t, l, a}
 
 	handler.GET("authorize/redirection/:id", r.LoginRedirection)
 
@@ -46,6 +52,7 @@ func NewDeviceRoutes(handler *gin.RouterGroup, t devices.Feature, l logger.Inter
 		h.GET(":guid", r.getByID)
 		h.GET("tags", r.getTags)
 		h.POST("", r.insert)
+		h.POST("resolve/:guid", r.resolveGUID)
 		h.PATCH("", r.update)
 		h.DELETE(":guid", r.delete)
 	}
@@ -107,6 +114,19 @@ func (dr *deviceRoutes) LoginRedirection(c *gin.Context) {
 		"deviceId": strings.ToLower(deviceID),
 	}
 
+	// Keyring mode: bind the token to the stored password hash so a password
+	// change also revokes redirection tokens issued before it.
+	if dr.a != nil {
+		tag, tagErr := dr.a.Tag()
+		if tagErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{errorKey: errTokenCreation})
+
+			return
+		}
+
+		claims[adminauth.CredentialClaim] = tag
+	}
+
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 
 	tokenString, err := token.SignedString([]byte(config.ConsoleConfig.JWTKey))
@@ -127,6 +147,13 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 		return
 	}
 
+	orderBy, err := parseDeviceOrderBy(c.Query("$orderby"))
+	if err != nil {
+		ErrorResponse(c, err)
+
+		return
+	}
+
 	tags := c.Query("tags")
 	hostname := c.Query("hostname")
 	friendlyName := c.Query("friendlyName")
@@ -135,32 +162,29 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 
 	var items []dto.Device
 
-	var err error
-
 	ctx := c.Request.Context()
 	tenantID := middleware.TenantID(c)
 
 	switch {
 	case hostname != "":
-		items, err = dr.getByColumnOrTags(c, "HostName", hostname, odata.Top, odata.Skip, tenantID)
+		items, err = dr.getByColumnOrTags(c, "HostName", hostname, odata.Top, odata.Skip, orderBy, tenantID)
 
 	case friendlyName != "":
-		items, err = dr.getByColumnOrTags(c, "FriendlyName", friendlyName, odata.Top, odata.Skip, tenantID)
+		items, err = dr.getByColumnOrTags(c, "FriendlyName", friendlyName, odata.Top, odata.Skip, orderBy, tenantID)
 
 	case tags != "":
-		items, err = dr.getByColumnOrTags(c, "Tags", tags, odata.Top, odata.Skip, tenantID)
+		items, err = dr.getByColumnOrTags(c, "Tags", tags, odata.Top, odata.Skip, orderBy, tenantID)
 
-	// "activated" means managed: any device not currently flagged as still-in-
-	// discovery pre-provisioning, including legacy devices with no recorded
-	// control mode.
+	// "activated" means managed: any device not left in Discovered, including
+	// legacy devices with no discovery information.
 	case activated == "true":
-		items, err = dr.t.GetActivated(ctx, odata.Top, odata.Skip, tenantID)
+		items, err = dr.t.GetActivated(ctx, odata.Top, odata.Skip, orderBy, tenantID)
 
 	case discovered == "true":
-		items, err = dr.t.GetDiscovered(ctx, odata.Top, odata.Skip, tenantID)
+		items, err = dr.t.GetDiscovered(ctx, odata.Top, odata.Skip, orderBy, tenantID)
 
 	default:
-		items, err = dr.t.Get(ctx, odata.Top, odata.Skip, tenantID)
+		items, err = dr.t.Get(ctx, odata.Top, odata.Skip, orderBy, tenantID)
 	}
 
 	if err != nil {
@@ -190,14 +214,16 @@ func (dr *deviceRoutes) get(c *gin.Context) {
 	}
 }
 
-func (dr *deviceRoutes) getByColumnOrTags(c *gin.Context, column, value string, limit, skip int, tenantID string) ([]dto.Device, error) {
+// getByColumnOrTags looks devices up by tags (paged and ordered) or by an exact
+// host or friendly name match, which returns the few matching rows unordered.
+func (dr *deviceRoutes) getByColumnOrTags(c *gin.Context, column, value string, limit, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error) {
 	var items []dto.Device
 
 	var err error
 
 	ctx := c.Request.Context()
 	if column == "Tags" {
-		items, err = dr.t.GetByTags(ctx, value, c.Query("method"), limit, skip, tenantID)
+		items, err = dr.t.GetByTags(ctx, value, c.Query("method"), limit, skip, orderBy, tenantID)
 	} else {
 		items, err = dr.t.GetByColumn(ctx, column, value, tenantID)
 	}
@@ -250,6 +276,8 @@ func (dr *deviceRoutes) insert(c *gin.Context) {
 	}
 
 	device.TenantID = middleware.TenantID(c)
+	// Anything strconv does not read as true, a missing value included, is false.
+	device.TestConnection, _ = strconv.ParseBool(c.Query("testConnection"))
 
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -274,6 +302,22 @@ func (dr *deviceRoutes) insert(c *gin.Context) {
 	newDevice, err := dr.t.Insert(c.Request.Context(), &device)
 	if err != nil {
 		dr.l.Error(err, "http - devices - v1 - insert")
+
+		// Name the existing record so the UI can offer to move a Discovered
+		// device to Managed. error and message keep their usual shape.
+		var exists devices.ExistsError
+		if errors.As(err, &exists) {
+			msg := exists.FriendlyMessage()
+			c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+				"error":      msg,
+				"message":    msg,
+				"guid":       exists.GUID,
+				"discovered": exists.Discovered,
+			})
+
+			return
+		}
+
 		ErrorResponse(c, err)
 
 		return
@@ -513,4 +557,21 @@ func (dr *deviceRoutes) deleteDeviceCertificate(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, item)
+}
+
+// resolveGUID retries the AMT UUID lookup for a device that was added under a
+// placeholder guid and returns the device as it stands afterwards.
+func (dr *deviceRoutes) resolveGUID(c *gin.Context) {
+	guid := c.Param("guid")
+	tenantID := middleware.TenantID(c)
+
+	device, err := dr.t.ResolveGUID(c.Request.Context(), guid, tenantID)
+	if err != nil {
+		dr.l.Error(err, "http - devices - v1 - resolveGUID")
+		ErrorResponse(c, err)
+
+		return
+	}
+
+	c.JSON(http.StatusOK, device)
 }

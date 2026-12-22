@@ -3,6 +3,7 @@ package openapi
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -10,16 +11,20 @@ import (
 	"github.com/go-fuego/fuego"
 
 	"github.com/device-management-toolkit/console/config"
+	dtov2 "github.com/device-management-toolkit/console/internal/entity/dto/v2"
 	"github.com/device-management-toolkit/console/internal/usecase"
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
 
 // Shared constants for OpenAPI example responses and defaults.
 const (
-	defaultVersion    = "1.0.0"
-	defaultTenantID   = "default"
-	exampleDeviceGUID = "example-guid-1"
-	exampleDeviceHost = "device1.example.com"
+	defaultVersion     = "1.0.0"
+	defaultTenantID    = "default"
+	exampleDeviceGUID  = "example-guid-1"
+	exampleDeviceHost  = "device1.example.com"
+	exampleDeviceID    = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	exampleCreatedDate = "2026-05-26T12:00:00Z"
+	exampleLastUpdated = "2026-06-19T09:30:00Z"
 
 	bearerAuthScheme = "bearerAuth"
 	cookieAuthScheme = "cookieAuth"
@@ -35,6 +40,7 @@ func NewFuegoAdapter(usecases usecase.Usecases, log logger.Interface) *FuegoAdap
 	server := fuego.NewServer(
 		fuego.WithoutStartupMessages(),
 		fuego.WithSecurity(securitySchemes()),
+		fuego.WithEngineOptions(fuego.WithOpenAPIGeneratorSchemaCustomizer(customizeSchema)),
 	)
 
 	return &FuegoAdapter{
@@ -42,6 +48,39 @@ func NewFuegoAdapter(usecases usecase.Usecases, log logger.Interface) *FuegoAdap
 		usecases: usecases,
 		logger:   log,
 	}
+}
+
+// customizeSchema applies every schema customizer; Fuego accepts only one.
+func customizeSchema(name string, t reflect.Type, tag reflect.StructTag, schema *openapi3.Schema) error {
+	if err := remoteEraseStateSchema(name, t, tag, schema); err != nil {
+		return err
+	}
+
+	return markReadOnly(name, t, tag, schema)
+}
+
+// markReadOnly maps a `readOnly:"true"` struct tag to the OpenAPI readOnly
+// keyword, so server-managed fields on a DTO shared by requests and responses
+// are not advertised as writable.
+func markReadOnly(_ string, _ reflect.Type, tag reflect.StructTag, schema *openapi3.Schema) error {
+	if tag.Get("readOnly") == "true" {
+		schema.ReadOnly = true
+	}
+
+	return nil
+}
+
+func remoteEraseStateSchema(_ string, t reflect.Type, _ reflect.StructTag, schema *openapi3.Schema) error {
+	if t == reflect.TypeFor[dtov2.RemoteEraseState]() {
+		schema.Enum = []any{
+			dtov2.RemoteEraseStatePending,
+			dtov2.RemoteEraseStateSucceeded,
+			dtov2.RemoteEraseStateFailed,
+			dtov2.RemoteEraseStateUnknown,
+		}
+	}
+
+	return nil
 }
 
 // securitySchemes declares only the mechanisms the server actually accepts, so

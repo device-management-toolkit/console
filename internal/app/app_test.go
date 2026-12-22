@@ -1,6 +1,7 @@
 package app
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
+
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/authsetup"
 	"github.com/device-management-toolkit/console/internal/mocks"
 	"github.com/device-management-toolkit/console/internal/usecase"
 	"github.com/device-management-toolkit/console/pkg/logger"
@@ -82,6 +86,65 @@ func TestSetupHTTPHandlerSetsNoSniffAheadOfCORS(t *testing.T) {
 
 		require.Equal(t, tc.wantCode, w.Code, tc.name)
 		require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"), tc.name)
+	}
+}
+
+// The client IP feeds login rate limiting, so the trusted-proxy boundary must
+// hold on the real engine built by setupHTTPHandler, not only on a bare gin.New().
+//
+//nolint:paralleltest // setupHTTPHandler mutates global gin mode and reads GIN_MODE, which TestRun writes
+func TestSetupHTTPHandlerClientIPTrustedProxies(t *testing.T) {
+	const (
+		directPeer  = "198.51.100.1:12345"
+		spoofedFrom = "203.0.113.9"
+	)
+
+	tests := []struct {
+		name           string
+		trustedProxies []string
+		wantClientIP   string
+	}{
+		{
+			name:         "default config ignores spoofed forwarding headers",
+			wantClientIP: "198.51.100.1",
+		},
+		{
+			name:           "configured trusted proxy yields the forwarded client IP",
+			trustedProxies: []string{"198.51.100.1"},
+			wantClientIP:   spoofedFrom,
+		},
+		{
+			name:           "invalid proxy entry falls back to trusting none",
+			trustedProxies: []string{"not-an-ip"},
+			wantClientIP:   "198.51.100.1",
+		},
+	}
+
+	prev := config.ConsoleConfig
+
+	t.Cleanup(func() { config.ConsoleConfig = prev })
+
+	for _, tc := range tests {
+		cfg := &config.Config{}
+		cfg.AllowedOrigins = []string{"https://allowed.example"}
+		cfg.AllowedHeaders = []string{"Content-Type"}
+		cfg.Disabled = true
+		cfg.TrustedProxies = tc.trustedProxies
+
+		config.ConsoleConfig = cfg
+
+		handler := setupHTTPHandler(cfg, logger.New("error"), &usecase.Usecases{})
+		handler.GET("/clientip", func(c *gin.Context) { c.String(http.StatusOK, c.ClientIP()) })
+
+		req := httptest.NewRequest(http.MethodGet, "/clientip", http.NoBody)
+		req.RemoteAddr = directPeer
+		req.Header.Set("X-Forwarded-For", spoofedFrom)
+
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, tc.name)
+		require.Equal(t, tc.wantClientIP, w.Body.String(), tc.name)
 	}
 }
 
@@ -291,7 +354,7 @@ func TestRun(t *testing.T) { //nolint:tparallel // t.Setenv is incompatible with
 			cfg: cfg,
 			expectFunc: func(_ *testing.T) {
 				go func() {
-					Run(cfg, logger.New("info"))
+					Run(cfg, logger.New("info"), nil)
 				}()
 			},
 		},
@@ -309,3 +372,28 @@ func TestRun(t *testing.T) { //nolint:tparallel // t.Setenv is incompatible with
 		})
 	}
 }
+
+func TestNewAuthSetupServer(t *testing.T) {
+	t.Parallel()
+
+	require.Nil(t, newAuthSetupServer(&config.Config{}, logger.New("error"), nil),
+		"no setup server unless keyring setup is pending")
+	require.Nil(t, serverNotify(nil), "a missing setup server never signals shutdown")
+
+	manager, err := authsetup.NewManager(emptyKeyring{})
+	require.NoError(t, err)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	server := newAuthSetupServer(&config.Config{}, logger.New("error"), &FirstRunSetup{Manager: manager, Listener: listener})
+	require.NotNil(t, server)
+	require.NotNil(t, serverNotify(server))
+	require.NoError(t, server.Shutdown())
+}
+
+type emptyKeyring struct{}
+
+func (emptyKeyring) GetKeyValue(string) (string, error) { return "", security.ErrKeyNotFound }
+func (emptyKeyring) SetKeyValue(string, string) error   { return nil }
+func (emptyKeyring) DeleteKeyValue(string) error        { return nil }

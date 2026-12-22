@@ -17,8 +17,11 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/controller/httpapi/middleware"
+	"github.com/device-management-toolkit/console/internal/entity"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 	"github.com/device-management-toolkit/console/internal/mocks"
+	"github.com/device-management-toolkit/console/internal/repoerrors"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
@@ -53,7 +56,7 @@ func devicesTest(t *testing.T) (*mocks.MockDeviceManagementFeature, *gin.Engine)
 	engine.Use(middleware.ResolveTenant(log))
 	handler := engine.Group("/api/v1")
 
-	NewDeviceRoutes(handler, device, log)
+	NewDeviceRoutes(handler, device, log, nil)
 
 	return device, engine
 }
@@ -104,6 +107,16 @@ func deviceRequestBody(d dto.Device) []byte {
 	return body
 }
 
+// insertTestedOnly stands in for Insert and fails unless the handler set
+// TestConnection from the query string.
+func insertTestedOnly(_ context.Context, d *dto.Device) (*dto.Device, error) {
+	if !d.TestConnection {
+		return nil, devices.ErrDatabase
+	}
+
+	return &dto.Device{GUID: "placeholder"}, nil
+}
+
 func TestDevicesRoutes(t *testing.T) {
 	t.Parallel()
 
@@ -113,7 +126,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().Get(context.Background(), 25, 0, "").Return([]dto.Device{{
+				device.EXPECT().Get(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return([]dto.Device{{
 					GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname",
 				}}, nil)
 			},
@@ -125,7 +138,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices?activated=true",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().GetActivated(context.Background(), 25, 0, "").Return([]dto.Device{{
+				device.EXPECT().GetActivated(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return([]dto.Device{{
 					GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname",
 				}}, nil)
 			},
@@ -137,7 +150,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices?discovered=true",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().GetDiscovered(context.Background(), 25, 0, "").Return([]dto.Device{{
+				device.EXPECT().GetDiscovered(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return([]dto.Device{{
 					GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname",
 				}}, nil)
 			},
@@ -145,11 +158,65 @@ func TestDevicesRoutes(t *testing.T) {
 			expectedCode: http.StatusOK,
 		},
 		{
+			name:   "get all devices - ordered by hostname desc",
+			method: http.MethodGet,
+			url:    "/api/v1/devices?$orderby=hostname%20desc",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().Get(context.Background(), 25, 0, entity.DeviceOrderBy{Field: entity.DeviceSortHostname, Descending: true}, "").Return([]dto.Device{{GUID: "guid", Hostname: "hostname"}}, nil)
+			},
+			response:     []dto.Device{{GUID: "guid", Hostname: "hostname"}},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "get activated devices - ordered by connection status",
+			method: http.MethodGet,
+			url:    "/api/v1/devices?activated=true&$orderby=connectionStatus",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().GetActivated(context.Background(), 25, 0, entity.DeviceOrderBy{Field: entity.DeviceSortConnectionStatus}, "").Return([]dto.Device{{GUID: "guid", Hostname: "hostname"}}, nil)
+			},
+			response:     []dto.Device{{GUID: "guid", Hostname: "hostname"}},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "get discovered devices - ordered by guid desc",
+			method: http.MethodGet,
+			url:    "/api/v1/devices?discovered=true&$orderby=guid%20desc",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().GetDiscovered(context.Background(), 25, 0, entity.DeviceOrderBy{Field: entity.DeviceSortGUID, Descending: true}, "").Return([]dto.Device{{GUID: "guid", Hostname: "hostname"}}, nil)
+			},
+			response:     []dto.Device{{GUID: "guid", Hostname: "hostname"}},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "get devices by tags - ordered by hostname",
+			method: http.MethodGet,
+			url:    "/api/v1/devices?tags=lab&$orderby=hostname%20asc",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().GetByTags(context.Background(), "lab", "", 25, 0, entity.DeviceOrderBy{Field: entity.DeviceSortHostname}, "").Return([]dto.Device{{GUID: "guid", Hostname: "hostname"}}, nil)
+			},
+			response:     []dto.Device{{GUID: "guid", Hostname: "hostname"}},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:         "get all devices - invalid $orderby field",
+			method:       http.MethodGet,
+			url:          "/api/v1/devices?$orderby=password",
+			mock:         func(_ *mocks.MockDeviceManagementFeature) {},
+			expectedCode: http.StatusBadRequest,
+		},
+		{
+			name:         "get all devices - invalid $orderby direction",
+			method:       http.MethodGet,
+			url:          "/api/v1/devices?$orderby=hostname%20sideways",
+			mock:         func(_ *mocks.MockDeviceManagementFeature) {},
+			expectedCode: http.StatusBadRequest,
+		},
+		{
 			name:   "get activated devices - failed",
 			method: http.MethodGet,
 			url:    "/api/v1/devices?activated=true",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().GetActivated(context.Background(), 25, 0, "").Return(nil, devices.ErrDatabase)
+				device.EXPECT().GetActivated(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return(nil, devices.ErrDatabase)
 			},
 			response:     devices.ErrDatabase,
 			expectedCode: http.StatusBadRequest,
@@ -159,7 +226,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices?$top=10&$skip=1&$count=true",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().Get(context.Background(), 10, 1, "").Return([]dto.Device{{
+				device.EXPECT().Get(context.Background(), 10, 1, entity.DeviceOrderBy{}, "").Return([]dto.Device{{
 					GUID: "guid", MPSUsername: "mpsusername", Username: "admin", Password: "password", ConnectionStatus: true, Hostname: "hostname",
 				}}, nil)
 				device.EXPECT().GetCount(context.Background(), "").Return(1, nil)
@@ -194,7 +261,7 @@ func TestDevicesRoutes(t *testing.T) {
 			method: http.MethodGet,
 			url:    "/api/v1/devices",
 			mock: func(device *mocks.MockDeviceManagementFeature) {
-				device.EXPECT().Get(context.Background(), 25, 0, "").Return(nil, devices.ErrDatabase)
+				device.EXPECT().Get(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").Return(nil, devices.ErrDatabase)
 			},
 			response:     devices.ErrDatabase,
 			expectedCode: http.StatusBadRequest,
@@ -278,6 +345,38 @@ func TestDevicesRoutes(t *testing.T) {
 			},
 			response:     devices.ErrDatabase,
 			expectedCode: http.StatusBadRequest,
+		},
+		{
+			name:   "insert device - testConnection is passed to the use case",
+			method: http.MethodPost,
+			url:    "/api/v1/devices?testConnection=true",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().Insert(context.Background(), gomock.Any()).DoAndReturn(insertTestedOnly)
+			},
+			response:     &dto.Device{GUID: "placeholder"},
+			requestBody:  requestDevice,
+			tenantID:     "tenantId",
+			expectedCode: http.StatusCreated,
+		},
+		{
+			name:   "resolve device guid",
+			method: http.MethodPost,
+			url:    "/api/v1/devices/resolve/placeholder",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().ResolveGUID(context.Background(), "placeholder", "").Return(&dto.Device{GUID: "amt-uuid"}, nil)
+			},
+			response:     &dto.Device{GUID: "amt-uuid"},
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "resolve device guid - already registered",
+			method: http.MethodPost,
+			url:    "/api/v1/devices/resolve/placeholder",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().ResolveGUID(context.Background(), "placeholder", "").Return(nil, repoerrors.NotUniqueError{})
+			},
+			response:     repoerrors.NotUniqueError{},
+			expectedCode: http.StatusConflict,
 		},
 		{
 			name:   "update device",
@@ -576,6 +675,26 @@ func TestDevicesInsertHonorsExplicitUseTLSFalse(t *testing.T) {
 	require.Equal(t, string(jsonBytes), w.Body.String())
 }
 
+func TestDevicesInsertNamesTheExistingRecordOnConflict(t *testing.T) {
+	t.Parallel()
+
+	devicesFeature, engine := devicesTest(t)
+
+	devicesFeature.EXPECT().
+		Insert(context.Background(), gomock.Any()).
+		Return(nil, devices.ExistsError{GUID: "123e4567-e89b-12d3-a456-426614174001", Discovered: true, Err: devices.ErrDatabase})
+
+	body := []byte(`{"hostname":"host","guid":"123e4567-e89b-12d3-a456-426614174001","username":"admin1","password":"password1"}`)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/devices", bytes.NewBuffer(body))
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.JSONEq(t, `{"error":"This device is already in Discovered.","message":"This device is already in Discovered.","guid":"123e4567-e89b-12d3-a456-426614174001","discovered":true}`, w.Body.String())
+}
+
 func TestDevicesInsertRejectsInvalidJSON(t *testing.T) {
 	t.Parallel()
 
@@ -607,7 +726,7 @@ func TestDevicesUpdateEchoedListResponseOmitsPasswordProperties(t *testing.T) {
 	devicesFeature, engine := devicesTest(t)
 
 	devicesFeature.EXPECT().
-		Get(context.Background(), 25, 0, "").
+		Get(context.Background(), 25, 0, entity.DeviceOrderBy{}, "").
 		Return([]dto.Device{stored}, nil)
 
 	listReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/devices", http.NoBody)
@@ -1061,4 +1180,68 @@ func verifyRedirectionToken(t *testing.T, tokenString, expectedDeviceID string) 
 	maxWrongExpiration := 24 * time.Hour
 	require.True(t, timeDiff < maxWrongExpiration-time.Hour,
 		"token expiration time %v is suspiciously close to 24 hours (the bug)", timeDiff)
+}
+
+type stubAdminAuth struct {
+	adminauth.Feature
+	tag    string
+	tagErr error
+}
+
+func (s stubAdminAuth) Tag() (string, error) { return s.tag, s.tagErr }
+
+// TestLoginRedirection_KeyringBindsCredential checks that keyring mode binds
+// redirection tokens to the stored password, so a password change revokes them.
+//
+//nolint:paralleltest // shared global config.ConsoleConfig
+func TestLoginRedirection_KeyringBindsCredential(t *testing.T) {
+	setupTestConfig()
+
+	prev := config.ConsoleConfig
+
+	t.Cleanup(func() { config.ConsoleConfig = prev })
+
+	config.ConsoleConfig = &config.Config{Auth: config.Auth{
+		JWTKey: testJWTKey, JWTExpiration: time.Hour, RedirectionJWTExpiration: 5 * time.Minute,
+	}}
+
+	request := func(t *testing.T, auth adminauth.Feature) *httptest.ResponseRecorder {
+		t.Helper()
+
+		device := mocks.NewMockDeviceManagementFeature(gomock.NewController(t))
+		device.EXPECT().GetByID(gomock.Any(), "guid", "", false).Return(&dto.Device{GUID: "guid"}, nil)
+
+		log := logger.New("error")
+		engine := gin.New()
+		engine.Use(middleware.ResolveTenant(log))
+		NewDeviceRoutes(engine.Group("/api/v1"), device, log, auth)
+
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet,
+			"/api/v1/authorize/redirection/guid", http.NoBody)
+		require.NoError(t, err)
+
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+
+		return w
+	}
+
+	t.Run("token carries the credential tag", func(t *testing.T) { //nolint:paralleltest // shared config
+		w := request(t, stubAdminAuth{tag: "current-tag"})
+		require.Equal(t, http.StatusOK, w.Code)
+
+		var body map[string]string
+
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+
+		claims := jwt.MapClaims{}
+		_, _, err := jwt.NewParser().ParseUnverified(body["token"], claims)
+		require.NoError(t, err)
+		require.Equal(t, "current-tag", claims[adminauth.CredentialClaim])
+	})
+
+	t.Run("unreadable keyring fails closed", func(t *testing.T) { //nolint:paralleltest // shared config
+		w := request(t, stubAdminAuth{tagErr: adminauth.ErrStorageUnavailable})
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+	})
 }

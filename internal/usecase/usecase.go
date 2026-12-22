@@ -6,6 +6,7 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/internal/usecase/amtexplorer"
 	"github.com/device-management-toolkit/console/internal/usecase/ciraconfigs"
 	"github.com/device-management-toolkit/console/internal/usecase/devices"
@@ -72,6 +73,8 @@ type Usecases struct {
 	CIRAConfigs        ciraconfigs.Feature
 	WirelessProfiles   wificonfigs.Feature
 	Exporter           export.Exporter
+	// AdminAuth is nil unless standalone auth uses AUTH_SECRET_BACKEND=keyring.
+	AdminAuth adminauth.Feature
 }
 
 // NewUseCases wires every use case from a repo bundle. The caller picks the
@@ -92,7 +95,7 @@ func NewUseCases(repos *Repos, log logger.Interface, certStore security.Storager
 
 	return &Usecases{
 		Domains:            domains1,
-		Devices:            devices.New(repos.Devices, wsman1, devices.NewRedirector(safeRequirements), log, safeRequirements),
+		Devices:            devices.New(repos.Devices, wsman1, devices.NewRedirector(safeRequirements), log, safeRequirements, devices.WithSoftDelete(config.ConsoleConfig.SoftDeleteDevices)),
 		AMTExplorer:        amtexplorer.New(repos.Devices, wsman2, log, safeRequirements),
 		Profiles:           profiles.New(repos.Profiles, repos.WirelessConfigs, pwc, ieee, log, domains1, repos.CIRAConfigs, safeRequirements, config.ConsoleConfig.DisableCIRA),
 		IEEE8021xProfiles:  ieee,

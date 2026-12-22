@@ -3,9 +3,11 @@ package wsman
 import (
 	"context"
 	gotls "crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,6 +91,9 @@ var (
 
 	// ErrCIRADeviceNotConnected is returned when a CIRA device is not connected or not found.
 	ErrCIRADeviceNotConnected = errors.New("CIRA device not connected/not found")
+	// ErrInvalidAMTUUID is returned when AMT answers GetUuid with something
+	// other than a 16-byte UUID.
+	ErrInvalidAMTUUID = errors.New("the device did not return a valid AMT UUID")
 	// ErrNoWiFiPort is returned when no WiFi interface is found on the device.
 	ErrNoWiFiPort = errors.New("no WiFi interface found (InstanceID == Intel(r) AMT Ethernet Port Settings 1)")
 
@@ -2114,4 +2119,39 @@ func (c *ConnectionEntry) SetLinkPreference(linkPreference, timeout uint32) (int
 	}
 
 	return response.Body.SetLinkPreferenceResponse.ReturnValue, nil
+}
+
+// GetUUID reads the AMT UUID from the device and returns it in canonical
+// lowercase form, the way Console keys device records.
+func (c *ConnectionEntry) GetUUID() (string, error) {
+	response, err := c.WsmanMessages.AMT.SetupAndConfigurationService.GetUUID()
+	if err != nil {
+		return "", err
+	}
+
+	if err := checkEncodedUUID(response.Body.GetUuid_OUTPUT.UUID); err != nil {
+		return "", err
+	}
+
+	amtUUID, err := response.DecodeUUID()
+	if err != nil {
+		return "", err
+	}
+
+	return strings.ToLower(amtUUID), nil
+}
+
+// amtUUIDBytes is the length of an AMT UUID once base64-decoded.
+const amtUUIDBytes = 16
+
+// checkEncodedUUID rejects a GetUuid reply that is not 16 base64-encoded
+// bytes. The library's DecodeUUID indexes all 16 bytes without checking, so an
+// empty or short reply would panic there.
+func checkEncodedUUID(encoded string) error {
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(raw) != amtUUIDBytes {
+		return ErrInvalidAMTUUID
+	}
+
+	return nil
 }

@@ -35,6 +35,8 @@ type Management interface {
 	AddClientCert(clientCert string) (string, error)
 	GetAMTVersion() ([]software.SoftwareIdentity, error)
 	GetSetupAndConfiguration() ([]setupandconfiguration.SetupAndConfigurationServiceResponse, error)
+	// GetUUID reads the AMT UUID from the device in canonical lowercase form.
+	GetUUID() (string, error)
 	GetAMTRedirectionService() (redirection.Response, error)
 	SetAMTRedirectionService(*redirection.RedirectionRequest) (redirection.Response, error)
 	RequestAMTRedirectionServiceStateChange(ider, sol bool) (redirection.RequestedState, int, error)
@@ -91,5 +93,5 @@ type Management interface {
 	SetIPSKVMRedirectionSettingData(data *kvmredirection.KVMRedirectionSettingsRequest) (kvmredirection.Response, error)
 	DeleteCertificate(instanceID string) error
 	SetLinkPreference(linkPreference, timeout uint32) (int, error)
-	SetRemoteEraseOptions(eraseMask int, ssdPassword string) error
+	SetRemoteEraseOptions(eraseMask int, credentials RPECredentials) error
 }

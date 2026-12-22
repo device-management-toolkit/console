@@ -9445,6 +9445,100 @@
 					"response": []
 				},
 				{
+					"name": "Build Package (Discovery)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									""
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"command\": \"discovery\",\n    \"version\": \"{{rpcVersion}}\",\n    \"os\": \"{{rpcOS}}\",\n    \"arch\": \"{{rpcArch}}\",\n    \"auth\": {\n        \"mode\": \"userpass\",\n        \"username\": \"standalone\",\n        \"password\": \"G@ppm0ym\"\n    }\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/package",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"package"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Build Package (Health Check)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									""
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"command\": \"healthcheck\",\n    \"version\": \"{{rpcVersion}}\",\n    \"os\": \"{{rpcOS}}\",\n    \"arch\": \"{{rpcArch}}\",\n    \"auth\": {\n        \"mode\": \"none\"\n    }\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/package",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"package"
+							]
+						}
+					},
+					"response": []
+				},
+				{
 					"name": "Build Package (No Credentials)",
 					"event": [
 						{

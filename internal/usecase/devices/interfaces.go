@@ -38,20 +38,30 @@ type (
 	}
 	Repository interface {
 		GetCount(context.Context, string) (int, error)
-		Get(ctx context.Context, top, skip int, tenantID string) ([]entity.Device, error)
+		Get(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error)
 		GetByID(ctx context.Context, guid, tenantID string) (*entity.Device, error)
 		GetByGUID(ctx context.Context, guid string) (*entity.Device, error)
 		GetDistinctTags(ctx context.Context, tenantID string) ([]string, error)
-		GetByTags(ctx context.Context, tags []string, method string, limit, offset int, tenantID string) ([]entity.Device, error)
+		GetByTags(ctx context.Context, tags []string, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error)
 		Delete(ctx context.Context, guid, tenantID string) (bool, error)
+		// SoftDelete flags a live device as deleted, stamps deleteddate and
+		// clears its passwords. It returns false when no live device matches.
+		SoftDelete(ctx context.Context, guid, tenantID string) (bool, error)
+		// Restore revives the soft-deleted device with d's GUID and tenant,
+		// writing d over it and keeping its id and createddate. It returns
+		// false when no deleted device matches.
+		Restore(ctx context.Context, d *entity.Device) (bool, error)
 		Update(ctx context.Context, d *entity.Device) (bool, error)
+		// ChangeGUID moves a record from oldGUID to newGUID and writes deviceInfo
+		// and lastUpdated with it, in one statement; no other column is touched.
+		// It returns false when no record matches oldGUID with readDeviceInfo.
+		ChangeGUID(ctx context.Context, oldGUID, newGUID, tenantID, readDeviceInfo, deviceInfo, lastUpdated string) (bool, error)
 		Insert(ctx context.Context, d *entity.Device) (string, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]entity.Device, error)
-		// GetActivated returns every managed device: anything not currently flagged
-		// as still-in-discovery pre-provisioning, including legacy rows with no
-		// recorded control mode.
-		GetActivated(ctx context.Context, top, skip int, tenantID string) ([]entity.Device, error)
-		GetDiscovered(ctx context.Context, top, skip int, tenantID string) ([]entity.Device, error)
+		// GetActivated returns every managed device: anything not left in Discovered,
+		// including legacy rows with no discovery information.
+		GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error)
+		GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]entity.Device, error)
 		GetDeviceStateCounts(ctx context.Context, tenantID string) (activated, discovered int, err error)
 		UpdateConnectionStatus(ctx context.Context, guid string, status bool) error
 		UpdateLastSeen(ctx context.Context, guid string) error
@@ -59,7 +69,7 @@ type (
 	Feature interface {
 		// Repository/Database Calls
 		GetCount(context.Context, string) (int, error)
-		Get(ctx context.Context, top, skip int, tenantID string) ([]dto.Device, error)
+		Get(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error)
 		GetByID(ctx context.Context, guid, tenantID string, includeSecrets bool) (*dto.Device, error)
 		// GetByGUID resolves a device without a tenant filter. CIRA devices
 		// authenticate by GUID and cannot present a tenant.
@@ -67,16 +77,18 @@ type (
 		UpdateConnectionStatus(ctx context.Context, guid string, status bool) error
 		UpdateLastSeen(ctx context.Context, guid string) error
 		GetDistinctTags(ctx context.Context, tenantID string) ([]string, error)
-		GetByTags(ctx context.Context, tags, method string, limit, offset int, tenantID string) ([]dto.Device, error)
+		GetByTags(ctx context.Context, tags, method string, limit, offset int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error)
 		Delete(ctx context.Context, guid, tenantID string) error
 		Update(ctx context.Context, d *dto.Device, fields map[string]bool) (*dto.Device, error)
 		Insert(ctx context.Context, d *dto.Device) (*dto.Device, error)
+		// ResolveGUID retries the AMT UUID lookup for a device saved under a
+		// placeholder guid and returns the device as it stands afterwards.
+		ResolveGUID(ctx context.Context, guid, tenantID string) (*dto.Device, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]dto.Device, error)
-		// GetActivated returns every managed device: anything not currently flagged
-		// as still-in-discovery pre-provisioning, including legacy rows with no
-		// recorded control mode.
-		GetActivated(ctx context.Context, top, skip int, tenantID string) ([]dto.Device, error)
-		GetDiscovered(ctx context.Context, top, skip int, tenantID string) ([]dto.Device, error)
+		// GetActivated returns every managed device: anything not left in Discovered,
+		// including legacy rows with no discovery information.
+		GetActivated(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error)
+		GetDiscovered(ctx context.Context, top, skip int, orderBy entity.DeviceOrderBy, tenantID string) ([]dto.Device, error)
 		GetDeviceStateCounts(ctx context.Context, tenantID string) (activated, discovered int, err error)
 		// Management Calls
 		GetVersion(ctx context.Context, guid, tenantID string) (dto.Version, dtov2.Version, error)
@@ -89,6 +101,7 @@ type (
 		GetPowerState(ctx context.Context, guid, tenantID string) (dto.PowerState, error)
 		GetPowerCapabilities(ctx context.Context, guid, tenantID string) (dto.PowerCapabilities, error)
 		GetRemoteEraseCapabilities(ctx context.Context, guid, tenantID string) (dto.BootCapabilities, error)
+		GetRemoteEraseStatus(ctx context.Context, guid, tenantID string) (dtov2.RemoteEraseStatus, error)
 		SetRemoteEraseOptions(ctx context.Context, guid, tenantID string, req dto.RemoteEraseRequest) error
 		GetGeneralSettings(ctx context.Context, guid, tenantID string) (dto.GeneralSettings, error)
 		CancelUserConsent(ctx context.Context, guid, tenantID string) (dto.UserConsentMessage, error)

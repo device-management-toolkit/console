@@ -517,6 +517,56 @@ func TestBuildConfigInputsTokenOmittedWhenAuthDisabled(t *testing.T) {
 	}
 }
 
+// renderConfig needs to know Console auth is off to strip discovery credentials.
+func TestBuildConfigInputsReportsAuthDisabled(t *testing.T) {
+	t.Parallel()
+
+	cfg := newTestConfig("")
+	cfg.Disabled = true
+
+	svc := New(cfg, logger.New("error"))
+
+	in, err := svc.buildConfigInputs(dto.PackageRequest{
+		Command:   "discovery",
+		Auth:      dto.PackageAuth{Mode: "token"},
+		ServerURL: "https://console.example:8181",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !in.AuthDisabled {
+		t.Errorf("AuthDisabled = false, want true when Console auth is disabled")
+	}
+
+	if in.DevicesEndpoint != "https://console.example:8181/api/v1/devices" {
+		t.Errorf("DevicesEndpoint = %q, want the devices API", in.DevicesEndpoint)
+	}
+}
+
+// A health check package carries no credentials, so no token is minted even in token mode,
+// and the OIDC token-mode refusal does not apply.
+func TestBuildConfigInputsHealthCheckMintsNoToken(t *testing.T) {
+	t.Parallel()
+
+	cfg := newTestConfig("")
+	cfg.ClientID = "console-client"
+
+	svc := New(cfg, logger.New("error"))
+
+	in, err := svc.buildConfigInputs(dto.PackageRequest{
+		Command: "healthcheck",
+		Auth:    dto.PackageAuth{Mode: "token"},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if in.AuthToken != "" {
+		t.Errorf("AuthToken = %q, want empty for health check", in.AuthToken)
+	}
+}
+
 func TestBuildConfigInputsTokenRejectedUnderOIDC(t *testing.T) {
 	t.Parallel()
 

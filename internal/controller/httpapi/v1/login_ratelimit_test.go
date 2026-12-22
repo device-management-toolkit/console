@@ -46,6 +46,7 @@ func rateLimitTestEngine(t *testing.T) *gin.Engine {
 	t.Helper()
 
 	cfg := &config.Config{}
+	cfg.SecretBackend = "config"
 	cfg.AdminUsername = testAdminUser
 	cfg.AdminPassword = testAdminPass
 	cfg.JWTKey = testJWTKey
@@ -83,9 +84,9 @@ func attemptLogin(t *testing.T, engine *gin.Engine, clientIP, password string) *
 	return w
 }
 
-// seedExhaustedEntry puts clientIP one reservation away from (or already at)
-// the limit, avoiding maxFailedLoginAttempts real PBKDF2-hashing requests
-// just to reach that state in tests that care about what happens at/after it.
+// seedEntry sets clientIP's attempt count directly (e.g. one below or at the
+// limit), avoiding maxFailedLoginAttempts real PBKDF2-hashing requests just to
+// reach that state in tests that care about what happens at/after it.
 func seedEntry(clientIP string, count int) {
 	loginMutex.Lock()
 	loginAttempts[clientIP] = &loginAttemptEntry{count: count, windowStart: time.Now()}
@@ -155,25 +156,25 @@ func TestRateLimit_SuccessfulLoginResetsCounter(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, w.Code, "counter should have restarted after the successful login")
 }
 
-//nolint:paralleltest // mutates the package-global rateLimitWindow/loginAttempts
+//nolint:paralleltest // mutates the package-global loginAttempts map
 func TestRateLimit_ExpiredWindowResetsCounter(t *testing.T) {
 	resetLoginAttempts(t)
-
-	rateLimitWindow = 10 * time.Millisecond
 
 	engine := rateLimitTestEngine(t)
 	clientIP := "203.0.113.3"
 
 	// Seed an already-exhausted entry directly rather than driving
 	// maxFailedLoginAttempts real (slow, PBKDF2-hashing) requests through it.
-	loginMutex.Lock()
-	loginAttempts[clientIP] = &loginAttemptEntry{count: maxFailedLoginAttempts, windowStart: time.Now()}
-	loginMutex.Unlock()
+	seedEntry(clientIP, maxFailedLoginAttempts)
 
 	require.Equal(t, http.StatusTooManyRequests, attemptLogin(t, engine, clientIP, testAdminPass).Code,
 		"still within the window, so the exhausted entry should still block")
 
-	time.Sleep(20 * time.Millisecond)
+	// Backdate the window start past rateLimitWindow instead of sleeping, so
+	// expiry does not depend on scheduling under load or race instrumentation.
+	loginMutex.Lock()
+	loginAttempts[clientIP].windowStart = time.Now().Add(-rateLimitWindow - time.Second)
+	loginMutex.Unlock()
 
 	// The window has elapsed, so the client gets a fresh allowance.
 	w := attemptLogin(t, engine, clientIP, testAdminPass)

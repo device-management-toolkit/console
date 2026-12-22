@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"log"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,9 +19,98 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
 
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/app"
+	"github.com/device-management-toolkit/console/internal/authsetup"
 	"github.com/device-management-toolkit/console/internal/certificates"
 	"github.com/device-management-toolkit/console/pkg/logger"
+	"github.com/device-management-toolkit/console/pkg/secrets"
 )
+
+type mockCredentialStore struct {
+	values      map[string]string
+	errMap      map[string]error
+	deletedKeys []string
+}
+
+func TestLogSetupURL(t *testing.T) {
+	var output bytes.Buffer
+
+	originalOutput := log.Writer()
+	originalIsTerminal := logWriterIsTerminal
+
+	log.SetOutput(&output)
+	t.Cleanup(func() {
+		log.SetOutput(originalOutput)
+
+		logWriterIsTerminal = originalIsTerminal
+	})
+	t.Setenv("NO_COLOR", "1")
+
+	// Interactive terminal: the URL and token are printed in every build, so a
+	// host without a browser (for example over SSH) can still complete setup.
+	logWriterIsTerminal = func() bool { return true }
+
+	logSetupURL("https://localhost:44283", "one-time-token")
+	assert.Contains(t, output.String(), "Setup URL (one-time token expires in 10 minutes): https://localhost:44283/setup#one-time-token")
+	assert.Contains(t, output.String(), "If the setup page asks for a token, enter: one-time-token")
+
+	output.Reset()
+	logSetupURL("https://localhost:44283", "")
+	assert.Empty(t, output.String(), "nothing to print once setup has completed")
+
+	// Redirected output (file, pipe, journal): the token must not be written.
+	logWriterIsTerminal = func() bool { return false }
+
+	logSetupURL("https://localhost:44283", "one-time-token")
+	assert.NotContains(t, output.String(), "one-time-token")
+	assert.Contains(t, output.String(), "interactive terminal")
+}
+
+func TestSetupURLLogMessageCanBeColored(t *testing.T) {
+	t.Parallel()
+
+	message := setupURLLogMessage("https://localhost:44283", "one-time-token", true)
+
+	assert.Contains(t, message, "\033[1;36mSetup URL\033[0m")
+	assert.Contains(t, message, "\033[1;33mhttps://localhost:44283/setup#one-time-token\033[0m")
+}
+
+func (m *mockCredentialStore) GetKeyValue(key string) (string, error) {
+	if err, ok := m.errMap[key]; ok {
+		return "", err
+	}
+
+	if v, ok := m.values[key]; ok {
+		return v, nil
+	}
+
+	return "", security.ErrKeyNotFound
+}
+
+func (m *mockCredentialStore) SetKeyValue(key, value string) error {
+	if err, ok := m.errMap[key+":set"]; ok {
+		return err
+	}
+
+	if m.values == nil {
+		m.values = map[string]string{}
+	}
+
+	m.values[key] = value
+
+	return nil
+}
+
+func (m *mockCredentialStore) DeleteKeyValue(key string) error {
+	if err, ok := m.errMap[key+":delete"]; ok {
+		return err
+	}
+
+	m.deletedKeys = append(m.deletedKeys, key)
+	delete(m.values, key)
+
+	return nil
+}
 
 func TestMainFunction(_ *testing.T) { //nolint:paralleltest // cannot have simultaneous tests modifying env variables.
 	os.Setenv("GIN_MODE", "debug")
@@ -28,7 +121,7 @@ func TestMainFunction(_ *testing.T) { //nolint:paralleltest // cannot have simul
 			HTTP: config.HTTP{Port: "8080"},
 			App:  config.App{EncryptionKey: "test"},
 			Log:  config.Log{Level: "info"},
-			Auth: config.Auth{AdminPassword: "test"},
+			Auth: config.Auth{Disabled: true},
 		}, nil
 	}
 
@@ -36,19 +129,135 @@ func TestMainFunction(_ *testing.T) { //nolint:paralleltest // cannot have simul
 		return nil
 	}
 
-	runAppFunc = func(_ *config.Config, _ logger.Interface) {}
+	runAppFunc = func(_ *config.Config, _ logger.Interface, _ *app.FirstRunSetup) {}
 
 	// Mock certificate functions
 	loadOrGenerateRootCertFunc = func(_ security.Storager, _ bool, _, _, _ string, _ bool) (*x509.Certificate, *rsa.PrivateKey, error) {
 		return &x509.Certificate{}, &rsa.PrivateKey{}, nil
 	}
 
-	loadOrGenerateWebServerCertFunc = func(_ security.Storager, _ certificates.CertAndKeyType, _ bool, _, _, _ string, _ bool) (*x509.Certificate, *rsa.PrivateKey, error) {
+	loadOrGenerateWebServerCertFunc = func(_ security.Storager, _ certificates.CertAndKeyType, _ bool, _, _, _ string, _ certificates.LeafOptions) (*x509.Certificate, *rsa.PrivateKey, error) {
 		return &x509.Certificate{}, &rsa.PrivateKey{}, nil
 	}
 
 	// Call the main function
 	main()
+}
+
+// stubCertLoaders replaces the certificate loaders for one test and restores them afterwards.
+func stubCertLoaders(t *testing.T, root, leaf *x509.Certificate, rootErr, leafErr error, gotOpts *certificates.LeafOptions) {
+	t.Helper()
+
+	origRoot, origLeaf := loadOrGenerateRootCertFunc, loadOrGenerateWebServerCertFunc
+
+	t.Cleanup(func() { loadOrGenerateRootCertFunc, loadOrGenerateWebServerCertFunc = origRoot, origLeaf })
+
+	loadOrGenerateRootCertFunc = func(_ security.Storager, _ bool, _, _, _ string, _ bool) (*x509.Certificate, *rsa.PrivateKey, error) {
+		return root, &rsa.PrivateKey{}, rootErr
+	}
+
+	loadOrGenerateWebServerCertFunc = func(_ security.Storager, _ certificates.CertAndKeyType, _ bool, _, _, _ string, opts certificates.LeafOptions) (*x509.Certificate, *rsa.PrivateKey, error) {
+		if gotOpts != nil {
+			*gotOpts = opts
+		}
+
+		return leaf, &rsa.PrivateKey{}, leafErr
+	}
+}
+
+func rsaCert(t *testing.T, bits int) *x509.Certificate {
+	t.Helper()
+
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	require.NoError(t, err)
+
+	return &x509.Certificate{PublicKey: &key.PublicKey}
+}
+
+func TestSetupCIRACertificates_PassesKeySizeAndReissueSwitch(t *testing.T) { //nolint:paralleltest // swaps package-level loaders and the log output
+	tests := []struct {
+		name    string
+		size    int
+		reissue bool
+	}{
+		{"default reissue off", config.DefaultCIRACertKeySize, false},
+		{"3072 reissue on", 3072, true},
+		{"2048 reissue on", 2048, true},
+	}
+
+	for _, tc := range tests { //nolint:paralleltest // swaps package-level loaders and the log output
+		t.Run(tc.name, func(t *testing.T) {
+			var got certificates.LeafOptions
+
+			stubCertLoaders(t, &x509.Certificate{}, &x509.Certificate{}, nil, nil, &got)
+
+			cfg := &config.Config{App: config.App{CommonName: "console.local", CIRACertKeySize: config.CertKeySize(tc.size), CIRACertReissueEnabled: tc.reissue}}
+
+			require.NoError(t, setupCIRACertificates(cfg, nil))
+			assert.Equal(t, certificates.LeafOptions{KeySize: tc.size, ReissueEnabled: tc.reissue}, got)
+		})
+	}
+}
+
+func TestSetupCIRACertificates_LogsLeafAndRootKeySizes(t *testing.T) { //nolint:paralleltest // swaps package-level loaders and the log output
+	stubCertLoaders(t, rsaCert(t, 2048), rsaCert(t, 2048), nil, nil, nil)
+
+	var logs bytes.Buffer
+
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	require.NoError(t, setupCIRACertificates(&config.Config{App: config.App{CIRACertKeySize: 4096}}, nil))
+	assert.Contains(t, logs.String(), "CIRA certificate key sizes at startup: leaf=2048-bit, root=2048-bit")
+}
+
+func TestSetupCIRACertificates_LogsUnknownWhenTheSizeCannotBeRead(t *testing.T) { //nolint:paralleltest // swaps package-level loaders and the log output
+	stubCertLoaders(t, &x509.Certificate{}, &x509.Certificate{}, nil, nil, nil)
+
+	var logs bytes.Buffer
+
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	require.NoError(t, setupCIRACertificates(&config.Config{}, nil))
+	assert.Contains(t, logs.String(), "leaf=unknown, root=unknown")
+}
+
+func TestSetupCIRACertificates_StopsOnLoaderErrors(t *testing.T) { //nolint:paralleltest // swaps package-level loaders
+	boom := errors.New("stored certificate unusable")
+
+	t.Run("root", func(t *testing.T) { //nolint:paralleltest // swaps package-level loaders
+		stubCertLoaders(t, nil, nil, boom, nil, nil)
+
+		err := setupCIRACertificates(&config.Config{}, nil)
+		require.ErrorIs(t, err, boom)
+		assert.Contains(t, err.Error(), "root certificate")
+	})
+
+	t.Run("leaf", func(t *testing.T) { //nolint:paralleltest // swaps package-level loaders
+		stubCertLoaders(t, &x509.Certificate{}, nil, nil, boom, nil)
+
+		err := setupCIRACertificates(&config.Config{}, nil)
+		require.ErrorIs(t, err, boom)
+		assert.Contains(t, err.Error(), "web server certificate")
+	})
+}
+
+func TestSetupCIRACertificates_SkippedWhenCIRAIsDisabled(t *testing.T) { //nolint:paralleltest // swaps package-level loaders
+	called := false
+
+	origRoot := loadOrGenerateRootCertFunc
+
+	t.Cleanup(func() { loadOrGenerateRootCertFunc = origRoot })
+
+	loadOrGenerateRootCertFunc = func(_ security.Storager, _ bool, _, _, _ string, _ bool) (*x509.Certificate, *rsa.PrivateKey, error) {
+		called = true
+
+		return nil, nil, nil
+	}
+
+	require.NoError(t, setupCIRACertificates(&config.Config{App: config.App{DisableCIRA: true}}, nil))
+	assert.False(t, called)
 }
 
 // TestGenerateRandomPassword tests the password generation function.
@@ -84,7 +293,7 @@ func TestGenerateRandomPassword_SatisfiesPolicy(t *testing.T) {
 		for range 100 {
 			password, err := generateRandomPassword(length)
 			require.NoError(t, err)
-			assert.True(t, isStrongAdminPassword(password), "generated %q fails the policy", password)
+			assert.True(t, secrets.IsStrongAdminPassword(password), "generated %q fails the policy", password)
 		}
 	}
 }
@@ -159,6 +368,96 @@ func TestCheckStoredEncryptionKey(t *testing.T) { //nolint:paralleltest // rebin
 	}
 }
 
+// TestHandleEncryptionKey_EnvKeySyncsToVault covers the one new behavior: a key
+// supplied via env/config must still end up in Vault, not just in memory.
+func TestHandleEncryptionKey_EnvKeySyncsToVault(t *testing.T) {
+	t.Parallel()
+
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	store := &mockCredentialStore{}
+	cfg := &config.Config{App: config.App{EncryptionKey: key}}
+
+	handleEncryptionKey(cfg, store)
+
+	assert.Equal(t, key, cfg.EncryptionKey)
+	assert.Equal(t, key, store.values["default-security-key"])
+}
+
+// TestHandleEncryptionKey_EnvKeyNoVaultConfigured covers the same branch with no
+// secret store at all, confirming the sync attempt is a harmless no-op.
+func TestHandleEncryptionKey_EnvKeyNoVaultConfigured(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{App: config.App{EncryptionKey: "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"}}
+
+	handleEncryptionKey(cfg, nil)
+
+	assert.Equal(t, "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL", cfg.EncryptionKey)
+}
+
+// TestHandleEncryptionKey_EnvKeyMatchesStored covers the no-write case: nothing is
+// sent to Vault when the stored key already matches the configured one.
+func TestHandleEncryptionKey_EnvKeyMatchesStored(t *testing.T) { //nolint:paralleltest // rebinds the shared log output
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	var out bytes.Buffer
+
+	log.SetOutput(&out)
+
+	defer log.SetOutput(os.Stderr)
+
+	store := &mockCredentialStore{
+		values: map[string]string{"default-security-key": key},
+		errMap: map[string]error{"default-security-key:set": errors.New("must not be called")},
+	}
+	cfg := &config.Config{App: config.App{EncryptionKey: key}}
+
+	handleEncryptionKey(cfg, store)
+
+	assert.Equal(t, key, store.values["default-security-key"])
+	assert.NotContains(t, out.String(), "Failed to sync")
+}
+
+// TestHandleEncryptionKey_EnvKeyDiffersFromStored covers the mismatch case: the
+// stored key is left alone and a warning is logged, since existing data is
+// encrypted with the stored key, not the configured one.
+func TestHandleEncryptionKey_EnvKeyDiffersFromStored(t *testing.T) { //nolint:paralleltest // rebinds the shared log output
+	var out bytes.Buffer
+
+	log.SetOutput(&out)
+
+	defer log.SetOutput(os.Stderr)
+
+	store := &mockCredentialStore{values: map[string]string{"default-security-key": "stored-key"}}
+	cfg := &config.Config{App: config.App{EncryptionKey: "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"}}
+
+	handleEncryptionKey(cfg, store)
+
+	assert.Equal(t, "stored-key", store.values["default-security-key"], "stored key must not be overwritten")
+	assert.Contains(t, out.String(), "differs from the configured one")
+}
+
+// TestHandleEncryptionKey_VaultWriteFailureWarnsAndContinues covers a Vault write
+// failure (e.g. sealed Vault or no permission): startup must continue with a warning.
+func TestHandleEncryptionKey_VaultWriteFailureWarnsAndContinues(t *testing.T) { //nolint:paralleltest // rebinds the shared log output
+	const key = "Jf3Q2nXJ+GZzN1dbVQms0wbB4+i/5PjL"
+
+	var out bytes.Buffer
+
+	log.SetOutput(&out)
+
+	defer log.SetOutput(os.Stderr)
+
+	store := &mockCredentialStore{errMap: map[string]error{"default-security-key:set": errors.New("sealed")}}
+	cfg := &config.Config{App: config.App{EncryptionKey: key}}
+
+	handleEncryptionKey(cfg, store)
+
+	assert.Equal(t, key, cfg.EncryptionKey, "startup must continue with the configured key")
+	assert.Contains(t, out.String(), "Failed to sync key to secret store")
+}
+
 // TestHandleAdminPassword_AlreadyConfigured tests when password is already set.
 func TestHandleAdminPassword_AlreadyConfigured(t *testing.T) {
 	t.Parallel()
@@ -172,41 +471,6 @@ func TestHandleAdminPassword_AlreadyConfigured(t *testing.T) {
 	handleAdminPassword(cfg)
 
 	assert.Equal(t, "already-set", cfg.AdminPassword)
-}
-
-func TestIsStrongAdminPassword(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		password string
-		want     bool
-	}{
-		{"meets every rule", "P@ssw0rdd", true},
-		{"exactly min length", "P@ssw0rd", true},
-		{"empty", "", false},
-		{"one under min length", "P@ss0rd", false},
-		{"no lowercase", "P@SSW0RD", false},
-		{"no uppercase", "p@ssw0rd", false},
-		{"no digit", "P@ssword", false},
-		{"no symbol", "Passw0rdd", false},
-		// AMT requires the special to come from !@#$%^&*; these do not, but the
-		// admin password never reaches AMT, so they count as a symbol here.
-		{"symbol AMT would not accept as its special", "Passw0rd(", true},
-		{"hyphen counts as a symbol", "Passw0rd-x", true},
-		{"underscore counts as a symbol", "Passw0rd_x", true},
-		// No upper length bound: a long passphrase must not be reported as weak.
-		{"long passphrase", "P@ssw0rd" + strings.Repeat("a", 40), true},
-		{"length counts runes not bytes", "P@ssw0ré", true},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			assert.Equal(t, tc.want, isStrongAdminPassword(tc.password))
-		})
-	}
 }
 
 func TestWarnOnWeakAdminPassword(t *testing.T) { //nolint:paralleltest // rebinds the global log output.
@@ -289,4 +553,237 @@ func TestHandleAdminPassword_AuthDisabled(t *testing.T) {
 	handleAdminPassword(cfg)
 
 	assert.Empty(t, cfg.AdminPassword)
+}
+
+func TestLoadKeyringAdminCredentialsUsesOnlyKeyring(t *testing.T) {
+	t.Parallel()
+
+	hash, err := secrets.GeneratePBKDF2Hash("keyring-password")
+	require.NoError(t, err)
+
+	cfg := &config.Config{Auth: config.Auth{
+		AdminUsername: "config-user",
+		AdminPassword: "config-password",
+	}}
+	store := &mockCredentialStore{values: map[string]string{
+		keyringAdminUsername: "keyring-user",
+		keyringAdminPassword: hash,
+	}}
+
+	manager, err := loadKeyringAdminCredentials(cfg, store)
+	require.NoError(t, err)
+	require.Nil(t, manager, "no setup when credentials exist")
+	assert.Equal(t, "keyring-user", cfg.AdminUsername)
+	assert.Equal(t, hash, cfg.AdminPassword)
+}
+
+func TestLoadKeyringAdminCredentialsUnavailableStoreHasRecoveryGuidance(t *testing.T) {
+	t.Parallel()
+
+	_, err := loadKeyringAdminCredentials(&config.Config{}, nil)
+	require.ErrorIs(t, err, errKeystoreUnavailable)
+	assert.Contains(t, err.Error(), "installed, unlocked, and accessible")
+}
+
+func TestLoadKeyringAdminCredentialsReadErrorHasRecoveryGuidance(t *testing.T) {
+	t.Parallel()
+
+	const lockedError = "keyring locked"
+
+	hash, err := secrets.GeneratePBKDF2Hash("stored-password")
+	require.NoError(t, err)
+
+	initialValues := map[string]string{
+		keyringAdminUsername: "keyring-user",
+		keyringAdminPassword: hash,
+	}
+
+	tests := []struct {
+		name        string
+		key         string
+		wantMessage string
+	}{
+		{
+			name:        "username",
+			key:         keyringAdminUsername,
+			wantMessage: "reading administrator username from OS keyring",
+		},
+		{
+			name:        "password hash",
+			key:         keyringAdminPassword,
+			wantMessage: "reading administrator password hash from OS keyring",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &mockCredentialStore{
+				values: map[string]string{
+					keyringAdminUsername: initialValues[keyringAdminUsername],
+					keyringAdminPassword: initialValues[keyringAdminPassword],
+				},
+				errMap: map[string]error{
+					tt.key: errors.New(lockedError),
+				},
+			}
+
+			cfg := &config.Config{Auth: config.Auth{
+				AdminUsername: "config-user",
+				AdminPassword: "config-password",
+			}}
+			_, err := loadKeyringAdminCredentials(cfg, store)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantMessage)
+			assert.Contains(t, err.Error(), "available and unlocked")
+			assert.ErrorContains(t, err, lockedError)
+			assert.Equal(t, "config-user", cfg.AdminUsername)
+			assert.Equal(t, "config-password", cfg.AdminPassword)
+			assert.Equal(t, initialValues, store.values)
+		})
+	}
+}
+
+func TestLoadKeyringAdminCredentialsUnavailableServiceDoesNotBootstrap(t *testing.T) {
+	t.Parallel()
+
+	serviceErr := errors.New("secret service unavailable: D-Bus session is not available")
+	hash, err := secrets.GeneratePBKDF2Hash("stored-password")
+	require.NoError(t, err)
+
+	initialValues := map[string]string{
+		keyringAdminUsername: "stored-user",
+		keyringAdminPassword: hash,
+	}
+	store := &mockCredentialStore{
+		values: map[string]string{
+			keyringAdminUsername: initialValues[keyringAdminUsername],
+			keyringAdminPassword: initialValues[keyringAdminPassword],
+		},
+		errMap: map[string]error{
+			keyringAdminUsername: serviceErr,
+			keyringAdminPassword: serviceErr,
+		},
+	}
+	cfg := &config.Config{Auth: config.Auth{
+		AdminUsername: "config-user",
+		AdminPassword: "config-password",
+	}}
+
+	_, err = loadKeyringAdminCredentials(cfg, store)
+	require.ErrorIs(t, err, serviceErr)
+	assert.Contains(t, err.Error(), "ensure the keyring is available and unlocked")
+	assert.Equal(t, "config-user", cfg.AdminUsername)
+	assert.Equal(t, "config-password", cfg.AdminPassword)
+	assert.Equal(t, initialValues, store.values)
+}
+
+func TestLoadKeyringAdminCredentialsRejectsPartialState(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{Auth: config.Auth{
+		AdminUsername: "config-user",
+		AdminPassword: "config-password",
+	}}
+	store := &mockCredentialStore{values: map[string]string{
+		keyringAdminUsername: "keyring-user",
+	}}
+
+	_, err := loadKeyringAdminCredentials(cfg, store)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "partial")
+	assert.Equal(t, "config-user", cfg.AdminUsername)
+	assert.Equal(t, "config-password", cfg.AdminPassword)
+}
+
+//nolint:paralleltest // mutates the global keyring factory
+func TestHandleAdminCredentials_FirstRunCreatesSetupTokenWithoutPrompting(t *testing.T) {
+	store := &mockCredentialStore{values: map[string]string{}}
+	origFunc := newKeyringStorageFunc
+	newKeyringStorageFunc = func() credentialStore { return store }
+
+	t.Cleanup(func() { newKeyringStorageFunc = origFunc })
+
+	cfg := &config.Config{Auth: config.Auth{SecretBackend: "keyring"}}
+	manager := handleAdminCredentials(cfg)
+
+	assert.Empty(t, store.values, "first-run startup must not write credentials")
+	assert.Empty(t, cfg.AdminUsername)
+	assert.Empty(t, cfg.AdminPassword)
+	require.NotNil(t, manager)
+	assert.NotEmpty(t, manager.SetupToken())
+}
+
+//nolint:paralleltest // mutates the global newKeyringStorageFunc
+func TestHandleAdminCredentials_OAuthConfiguredSkipsBootstrap(t *testing.T) {
+	cfg := &config.Config{
+		Auth: config.Auth{
+			ClientID: "oauth-client-id",
+		},
+	}
+
+	var callCount int
+
+	origFunc := newKeyringStorageFunc
+	newKeyringStorageFunc = func() credentialStore {
+		callCount++
+
+		return nil
+	}
+
+	t.Cleanup(func() { newKeyringStorageFunc = origFunc })
+
+	handleAdminCredentials(cfg)
+	assert.Equal(t, 0, callCount, "keyring storage should not be accessed when OAuth2 is configured")
+}
+
+//nolint:paralleltest // mutates the global newKeyringStorageFunc
+func TestHandleAdminCredentials_ConfigBackendDoesNotUseKeyring(t *testing.T) {
+	cfg := &config.Config{Auth: config.Auth{
+		SecretBackend: "config",
+		AdminUsername: "config-user",
+		AdminPassword: "config-password",
+	}}
+
+	var callCount int
+
+	origFunc := newKeyringStorageFunc
+	newKeyringStorageFunc = func() credentialStore {
+		callCount++
+
+		return nil
+	}
+
+	t.Cleanup(func() { newKeyringStorageFunc = origFunc })
+
+	handleAdminCredentials(cfg)
+
+	assert.Zero(t, callCount)
+	assert.Equal(t, "config-user", cfg.AdminUsername)
+	assert.Equal(t, "config-password", cfg.AdminPassword)
+}
+
+func TestPrepareSetupListener(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{}
+	setup, err := prepareSetupListener(cfg, nil)
+	require.NoError(t, err)
+	require.Nil(t, setup, "no listener unless setup is pending")
+
+	manager, err := authsetup.NewManager(&mockCredentialStore{values: map[string]string{}})
+	require.NoError(t, err)
+
+	setup, err = prepareSetupListener(cfg, manager)
+	require.NoError(t, err)
+	require.NotNil(t, setup)
+	require.Same(t, manager, setup.Manager)
+
+	t.Cleanup(func() { _ = setup.Listener.Close() })
+
+	addr, ok := setup.Listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	require.True(t, addr.IP.IsLoopback(), "setup listener must bind to loopback only")
+	require.Equal(t, "https://localhost:"+strconv.Itoa(addr.Port), cfg.SetupAPIBase)
 }

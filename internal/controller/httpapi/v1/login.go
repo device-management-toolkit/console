@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -16,15 +17,20 @@ import (
 
 	"github.com/device-management-toolkit/console/config"
 	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
+	"github.com/device-management-toolkit/console/internal/usecase/adminauth"
 	"github.com/device-management-toolkit/console/pkg/consoleerrors"
+	"github.com/device-management-toolkit/console/pkg/secrets"
 )
 
 const (
 	// sessionCookiePath covers both the UI (/) and the API (/api).
 	sessionCookiePath = "/"
 
-	authorizationHeader = "Authorization"
-	bearerPrefix        = "Bearer "
+	authorizationHeader         = "Authorization"
+	bearerPrefix                = "Bearer "
+	incorrectCredentialsMessage = "Incorrect Username and/or Password!"
+	loginFailureError           = "invalid credentials"
+	storageUnavailableMessage   = "password storage is unavailable"
 )
 
 var (
@@ -94,14 +100,19 @@ func startLoginAttemptJanitor() {
 type LoginRoute struct {
 	Config   *config.Config
 	Verifier *oidc.IDTokenVerifier
+	// AdminAuth holds the keyring administrator credentials. It is set only for
+	// standalone AUTH_SECRET_BACKEND=keyring; other backends leave it nil and
+	// keep their existing behavior.
+	AdminAuth adminauth.Feature
 }
 
-// NewVersionRoute creates a new version route
-func NewLoginRoute(configData *config.Config) *LoginRoute {
+// NewLoginRoute creates the login route. adminAuth is nil unless the standalone keyring backend is active.
+func NewLoginRoute(configData *config.Config, adminAuth adminauth.Feature) *LoginRoute {
 	startLoginAttemptJanitor()
 
 	lr := &LoginRoute{
-		Config: configData,
+		Config:    configData,
+		AdminAuth: adminAuth,
 	}
 
 	if config.ConsoleConfig.ClientID != "" {
@@ -147,13 +158,21 @@ func (lr LoginRoute) Login(c *gin.Context) {
 }
 
 func (lr LoginRoute) handleBasicAuth(creds dto.Credentials, c *gin.Context) {
-	// Auth-disabled requests must not consume the login allowance.
+	// Nothing verifies tokens with auth off, and a signed one would still pass once auth is enabled.
+	// Auth-disabled requests must not consume the login allowance either.
 	if lr.Config.Disabled {
 		c.JSON(http.StatusOK, gin.H{tokenKey: ""})
 
 		return
 	}
 
+	if lr.Config.ClientID != "" {
+		c.JSON(http.StatusUnauthorized, gin.H{errorKey: loginFailureError, messageKey: incorrectCredentialsMessage})
+
+		return
+	}
+
+	// Reserve before verifying credentials so concurrent requests cannot exceed the limit.
 	clientIP := c.ClientIP()
 
 	if !reserveLoginAttempt(clientIP) {
@@ -162,12 +181,24 @@ func (lr LoginRoute) handleBasicAuth(creds dto.Credentials, c *gin.Context) {
 		return
 	}
 
-	if !lr.credentialsAccepted(creds) {
-		c.JSON(http.StatusUnauthorized, gin.H{errorKey: "invalid credentials", messageKey: "Incorrect Username and/or Password!"})
+	var credentialTag string
+
+	if lr.AdminAuth != nil {
+		tag, err := lr.AdminAuth.Authenticate(creds.Username, creds.Password)
+		if err != nil {
+			ErrorResponse(c, err)
+
+			return
+		}
+
+		credentialTag = tag
+	} else if !lr.configCredentialsMatch(creds) {
+		c.JSON(http.StatusUnauthorized, gin.H{errorKey: loginFailureError, messageKey: incorrectCredentialsMessage})
 
 		return
 	}
 
+	// Successful login clears this client's failure count.
 	loginMutex.Lock()
 	delete(loginAttempts, clientIP)
 	loginMutex.Unlock()
@@ -176,6 +207,12 @@ func (lr LoginRoute) handleBasicAuth(creds dto.Credentials, c *gin.Context) {
 	expirationTime := time.Now().Add(config.ConsoleConfig.JWTExpiration)
 	claims := jwt.MapClaims{
 		"exp": expirationTime.Unix(),
+	}
+
+	// Keyring mode only: a password change replaces the stored hash, so the
+	// tag no longer matches and every earlier token is rejected.
+	if credentialTag != "" {
+		claims[adminauth.CredentialClaim] = credentialTag
 	}
 
 	// Conditional so the claim set still matches what callers saw before.
@@ -198,25 +235,24 @@ func (lr LoginRoute) handleBasicAuth(creds dto.Credentials, c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{tokenKey: tokenString})
 }
 
-// credentialsAccepted decides whether creds may be issued a token.
-//
-// With auth disabled there is nothing to authenticate against: the JWT
-// middleware is not mounted (see router.go) and validateRedirectionToken
-// short-circuits, so every route is already open. The UI still renders a login
-// form in that mode, so anything it posts is accepted.
-//
-// With auth enabled an empty configured password never matches, otherwise a
-// blank auth.adminPassword would let any caller in with an empty password.
-func (lr LoginRoute) credentialsAccepted(creds dto.Credentials) bool {
-	if lr.Config.Disabled {
-		return true
-	}
-
+// configCredentialsMatch checks the credentials held in the loaded config.
+func (lr LoginRoute) configCredentialsMatch(creds dto.Credentials) bool {
 	if lr.Config.AdminPassword == "" {
 		return false
 	}
 
-	return creds.Username == lr.Config.AdminUsername && creds.Password == lr.Config.AdminPassword
+	var passwordMatches bool
+
+	switch lr.Config.SecretBackend {
+	case "config":
+		passwordMatches = subtle.ConstantTimeCompare([]byte(creds.Password), []byte(lr.Config.AdminPassword)) == 1
+	case "keyring":
+		passwordMatches = secrets.VerifyPBKDF2Hash(lr.Config.AdminPassword, creds.Password)
+	}
+
+	usernameMatches := subtle.ConstantTimeCompare([]byte(creds.Username), []byte(lr.Config.AdminUsername)) == 1
+
+	return passwordMatches && usernameMatches
 }
 
 // Logout expires the session cookies. Public, so an already-expired session can
@@ -291,7 +327,36 @@ func (lr LoginRoute) verifyToken(c *gin.Context, tokenString string) bool {
 		return []byte(lr.Config.JWTKey), nil
 	})
 
-	return err == nil && token.Valid
+	if err != nil || !token.Valid {
+		return false
+	}
+
+	if lr.AdminAuth == nil {
+		return true
+	}
+
+	tag, _ := (*claims)[adminauth.CredentialClaim].(string)
+
+	return lr.AdminAuth.Valid(tag)
+}
+
+// ChangePassword replaces the keyring administrator password after verifying
+// the current one. Registered only when AdminAuth is set.
+func (lr LoginRoute) ChangePassword(c *gin.Context) {
+	var req dto.PasswordChangeRequest
+	if err := BindJSON(c, &req); err != nil {
+		ErrorResponse(c, err)
+
+		return
+	}
+
+	if err := lr.AdminAuth.ChangePassword(req.CurrentPassword, req.NewPassword, req.ConfirmPassword); err != nil {
+		ErrorResponse(c, err)
+
+		return
+	}
+
+	c.JSON(http.StatusOK, dto.PasswordChangeResponse{Message: "password changed"})
 }
 
 // cookieAuthEnabled reports whether session cookies are in use. An unconfigured
