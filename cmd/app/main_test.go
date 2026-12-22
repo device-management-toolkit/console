@@ -787,3 +787,79 @@ func TestPrepareSetupListener(t *testing.T) {
 	require.True(t, addr.IP.IsLoopback(), "setup listener must bind to loopback only")
 	require.Equal(t, "https://localhost:"+strconv.Itoa(addr.Port), cfg.SetupAPIBase)
 }
+
+func TestWaitForSecretStore(t *testing.T) {
+	t.Parallel()
+
+	errNotReady := errors.New("connection refused")
+
+	t.Run("succeeds on the first attempt", func(t *testing.T) {
+		t.Parallel()
+
+		calls := 0
+		err := waitForSecretStore(func() error {
+			calls++
+
+			return nil
+		}, 3, 0)
+
+		require.NoError(t, err)
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("retries until the store is ready", func(t *testing.T) {
+		t.Parallel()
+
+		calls := 0
+		err := waitForSecretStore(func() error {
+			calls++
+			if calls < 3 {
+				return errNotReady
+			}
+
+			return nil
+		}, 5, 0)
+
+		require.NoError(t, err)
+		assert.Equal(t, 3, calls)
+	})
+
+	t.Run("fails after the attempts run out", func(t *testing.T) {
+		t.Parallel()
+
+		calls := 0
+		err := waitForSecretStore(func() error {
+			calls++
+
+			return errNotReady
+		}, 3, 0)
+
+		require.ErrorIs(t, err, errNotReady)
+		assert.Equal(t, 3, calls)
+	})
+}
+
+func TestSecretStoreRequired(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		address string
+		token   string
+		want    bool
+	}{
+		{name: "default address without token is standalone", address: "http://localhost:8200", want: false},
+		{name: "no address and no token", want: false},
+		{name: "token without address", token: "t", want: false},
+		{name: "address and token", address: "http://vault:8200", token: "t", want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &config.Config{Secrets: config.Secrets{Address: tc.address, Token: tc.token}}
+			assert.Equal(t, tc.want, secretStoreRequired(cfg))
+		})
+	}
+}
