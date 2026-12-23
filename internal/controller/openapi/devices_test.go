@@ -2,10 +2,62 @@ package openapi
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 )
+
+func TestRegisterDeviceRoutes_RedirectStatusSchema(t *testing.T) {
+	t.Parallel()
+
+	f := newTestAdapter()
+	f.RegisterDeviceRoutes()
+
+	specBytes, err := f.GetOpenAPISpec()
+	require.NoError(t, err)
+
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Content map[string]struct {
+					Schema struct {
+						Ref string `json:"$ref"`
+					} `json:"schema"`
+				} `json:"content"`
+			} `json:"responses"`
+		} `json:"paths"`
+		Components struct {
+			Schemas map[string]json.RawMessage `json:"schemas"`
+		} `json:"components"`
+	}
+	require.NoError(t, json.Unmarshal(specBytes, &spec))
+
+	ref := spec.Paths["/api/v1/devices/redirectstatus/{guid}"]["get"].Responses["200"].Content["application/json"].Schema.Ref
+	require.True(t, strings.HasPrefix(ref, "#/components/schemas/"))
+
+	var schema struct {
+		Properties map[string]struct {
+			Type string `json:"type"`
+		} `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal(spec.Components.Schemas[strings.TrimPrefix(ref, "#/components/schemas/")], &schema))
+	properties := schema.Properties
+
+	statusJSON, err := json.Marshal(dto.RedirectStatus{})
+	require.NoError(t, err)
+
+	var statusFields map[string]bool
+	require.NoError(t, json.Unmarshal(statusJSON, &statusFields))
+	require.Len(t, properties, len(statusFields))
+
+	for field := range statusFields {
+		require.Contains(t, properties, field)
+		require.Equal(t, "boolean", properties[field].Type)
+	}
+}
 
 func TestRegisterDeviceRoutes_IncludesExportEndpoint(t *testing.T) {
 	t.Parallel()

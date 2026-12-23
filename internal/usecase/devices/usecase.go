@@ -48,7 +48,8 @@ type UseCase struct {
 	device            WSMAN
 	redirection       Redirection
 	redirConnections  map[string]*DeviceConnection
-	redirMutex        sync.RWMutex // Protects redirConnections map
+	redirInitializing map[string]chan struct{}
+	redirMutex        sync.RWMutex // Protects redirConnections and redirInitializing maps
 	log               logger.Interface
 	safeRequirements  security.Cryptor
 	softDelete        bool          // Delete flags the record instead of removing it
@@ -78,12 +79,13 @@ func WithGUIDLookupTimeout(timeout time.Duration) Option {
 // New -.
 func New(r Repository, d WSMAN, redirection Redirection, log logger.Interface, safeRequirements security.Cryptor, opts ...Option) *UseCase {
 	uc := &UseCase{
-		repo:             r,
-		device:           d,
-		redirection:      redirection,
-		redirConnections: make(map[string]*DeviceConnection),
-		log:              log,
-		safeRequirements: safeRequirements,
+		repo:              r,
+		device:            d,
+		redirection:       redirection,
+		redirConnections:  make(map[string]*DeviceConnection),
+		redirInitializing: make(map[string]chan struct{}),
+		log:               log,
+		safeRequirements:  safeRequirements,
 
 		guidLookupTimeout: defaultGUIDLookupTimeout,
 	}

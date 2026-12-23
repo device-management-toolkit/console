@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/client"
 
 	"github.com/device-management-toolkit/console/internal/entity"
+	"github.com/device-management-toolkit/console/internal/entity/dto/v1"
 )
 
 const (
@@ -28,10 +30,16 @@ const (
 	RedirectSessionLengthBytes = 13
 	RedirectionSessionReply    = 4
 	ConnectionTimeout          = 5 * time.Minute
-	InactivityTimeout          = 30 * time.Second // Close connection if no data for 30 seconds
+	InactivityTimeout          = 90 * time.Second
 	HeartbeatInterval          = 30 * time.Second // Check connection health every 30 seconds
 	SlowReceiveThreshold       = 100              // Milliseconds threshold for slow device receive
 	SlowWriteThreshold         = 50               // Milliseconds threshold for slow write operations
+)
+
+const (
+	RedirectModeSOL  = "sol"
+	RedirectModeIDER = "ider"
+	RedirectModeKVM  = "kvm"
 )
 
 type DeviceConnection struct {
@@ -40,13 +48,21 @@ type DeviceConnection struct {
 	Device        entity.Device
 	Direct        bool
 	Mode          string
+	connected     bool
 	Challenge     client.AuthChallenge
 	ctx           context.Context
 	cancel        context.CancelFunc
 	lastActivity  time.Time
-	lastDataRecv  time.Time // Track last data received from device
 	mu            sync.RWMutex
+	closeOnce     sync.Once
+	wsCloseOnce   sync.Once
 	healthTicker  *time.Ticker
+}
+
+func (connection *DeviceConnection) stop() {
+	connection.mu.Lock()
+	connection.cancel()
+	connection.mu.Unlock()
 }
 
 func (uc *UseCase) Redirect(c context.Context, conn *websocket.Conn, guid, mode string) error {
@@ -67,61 +83,216 @@ func (uc *UseCase) Redirect(c context.Context, conn *websocket.Conn, guid, mode 
 
 	key := device.GUID + "-" + mode
 
-	deviceConnection, err := uc.getOrCreateConnection(c, conn, key, device)
+	deviceConnection, created, err := uc.getOrCreateConnection(c, conn, key, device)
 	if err != nil {
 		return err
 	}
 
-	// KVM_TIMING: Measure connection setup latency
-	connectStart := time.Now()
-	err = uc.redirection.RedirectConnect(c, deviceConnection)
-
-	RecordConnectionSetup(time.Since(connectStart), mode)
-	uc.log.Debug("KVM_TIMING: Connection setup", "duration_ms", time.Since(connectStart).Milliseconds(), "mode", mode, "guid", guid)
-
-	if err != nil {
-		deviceConnection.cancel()
-
-		uc.redirMutex.Lock()
-		delete(uc.redirConnections, key)
-		uc.redirMutex.Unlock()
-
-		return err
+	if created {
+		uc.updateConnectionActivity(deviceConnection)
+		uc.startConnectionGoroutines(c, deviceConnection, key)
 	}
-
-	uc.updateConnectionActivity(deviceConnection)
-	uc.startConnectionGoroutines(c, deviceConnection, key)
 
 	return nil
 }
 
-func (uc *UseCase) getOrCreateConnection(c context.Context, conn *websocket.Conn, key string, device *entity.Device) (*DeviceConnection, error) {
+type RedirectStatus = dto.RedirectStatus
+
+// GetRedirectStatus reports sessions on this Console instance only.
+func (uc *UseCase) GetRedirectStatus(guid, tenantID string) RedirectStatus {
 	uc.redirMutex.RLock()
-	existingConn, ok := uc.redirConnections[key]
-	uc.redirMutex.RUnlock()
+	defer uc.redirMutex.RUnlock()
 
-	if ok {
-		// Check if existing connection is still valid
-		existingConn.mu.RLock()
-		isExpired := time.Since(existingConn.lastActivity) > ConnectionTimeout
-		existingConn.mu.RUnlock()
+	var status RedirectStatus
 
-		if isExpired {
-			// Clean up expired connection
-			existingConn.cancel()
-			uc.redirection.RedirectClose(c, existingConn)
+	for _, connection := range uc.redirConnections {
+		if !connection.connected || connection.ctx.Err() != nil || connection.Device.TenantID != tenantID || !strings.EqualFold(connection.Device.GUID, guid) {
+			continue
+		}
 
-			uc.redirMutex.Lock()
-			delete(uc.redirConnections, key)
-			uc.redirMutex.Unlock()
-		} else {
-			existingConn.Conn = conn // Update websocket connection
-
-			return existingConn, nil
+		switch {
+		case strings.EqualFold(connection.Mode, RedirectModeSOL):
+			status.IsSOLConnected = true
+		case strings.EqualFold(connection.Mode, RedirectModeIDER):
+			status.IsIDERConnected = true
+		case strings.EqualFold(connection.Mode, RedirectModeKVM):
+			status.IsKVMConnected = true
 		}
 	}
 
-	return uc.createNewConnection(c, conn, key, device)
+	return status
+}
+
+type redirectionReservation struct {
+	existing  *DeviceConnection
+	expired   bool
+	waiting   <-chan struct{}
+	completed chan struct{}
+}
+
+func (uc *UseCase) getOrCreateConnection(c context.Context, conn *websocket.Conn, key string, device *entity.Device) (*DeviceConnection, bool, error) {
+	for {
+		reservation := uc.reserveRedirectionLocked(key)
+
+		if reservation.existing != nil && !reservation.expired {
+			if uc.reuseRedirectionConnectionLocked(key, reservation.existing, conn) {
+				return reservation.existing, false, nil
+			}
+
+			continue
+		}
+
+		if reservation.waiting != nil {
+			if err := uc.waitForRedirectionReservation(c, reservation.waiting); err != nil {
+				return nil, false, err
+			}
+
+			continue
+		}
+
+		uc.closeExpiredRedirection(c, reservation)
+
+		return uc.initializeRedirection(c, conn, key, device, reservation.completed)
+	}
+}
+
+func (uc *UseCase) reuseRedirectionConnectionLocked(key string, existing *DeviceConnection, conn *websocket.Conn) bool {
+	uc.redirMutex.Lock()
+	defer uc.redirMutex.Unlock()
+
+	current, ok := uc.redirConnections[key]
+	if !ok || current != existing {
+		return false
+	}
+
+	existing.mu.Lock()
+	if !existing.connected || existing.ctx.Err() != nil || time.Since(existing.lastActivity) > ConnectionTimeout {
+		existing.mu.Unlock()
+
+		return false
+	}
+
+	oldConn := existing.Conn
+	existing.Conn = conn
+	existing.mu.Unlock()
+
+	if oldConn != nil && oldConn != conn {
+		go oldConn.Close()
+	}
+
+	return true
+}
+
+func (uc *UseCase) closeExpiredRedirection(c context.Context, reservation redirectionReservation) {
+	if !reservation.expired {
+		return
+	}
+
+	if reservation.existing.cancel != nil {
+		reservation.existing.stop()
+	}
+
+	if uc.redirection != nil {
+		uc.closeRedirection(c, reservation.existing)
+	}
+}
+
+func (uc *UseCase) closeRedirection(c context.Context, connection *DeviceConnection) {
+	connection.closeOnce.Do(func() {
+		uc.redirection.RedirectClose(c, connection)
+	})
+}
+
+func (uc *UseCase) reserveRedirectionLocked(key string) redirectionReservation {
+	uc.redirMutex.Lock()
+	defer uc.redirMutex.Unlock()
+
+	if uc.redirInitializing == nil {
+		uc.redirInitializing = make(map[string]chan struct{})
+	}
+
+	if waiting, initializing := uc.redirInitializing[key]; initializing {
+		return redirectionReservation{waiting: waiting}
+	}
+
+	if existing, ok := uc.redirConnections[key]; ok {
+		existing.mu.RLock()
+		expired := time.Since(existing.lastActivity) > ConnectionTimeout
+		connected := existing.connected
+		existing.mu.RUnlock()
+
+		if !expired && connected && existing.ctx.Err() == nil {
+			return redirectionReservation{existing: existing}
+		}
+
+		delete(uc.redirConnections, key)
+
+		completed := make(chan struct{})
+		uc.redirInitializing[key] = completed
+
+		return redirectionReservation{existing: existing, expired: true, completed: completed}
+	}
+
+	completed := make(chan struct{})
+	uc.redirInitializing[key] = completed
+
+	return redirectionReservation{completed: completed}
+}
+
+func (uc *UseCase) waitForRedirectionReservation(c context.Context, waiting <-chan struct{}) error {
+	select {
+	case <-waiting:
+		return nil
+	case <-c.Done():
+		return c.Err()
+	}
+}
+
+func (uc *UseCase) initializeRedirection(c context.Context, conn *websocket.Conn, key string, device *entity.Device, completed chan struct{}) (*DeviceConnection, bool, error) {
+	connectStart := time.Now()
+
+	deviceConnection, err := uc.createNewConnection(c, conn, key, device)
+	if err == nil {
+		err = uc.redirection.RedirectConnect(c, deviceConnection)
+	}
+
+	mode := key[len(device.GUID)+1:]
+	RecordConnectionSetup(time.Since(connectStart), mode)
+	uc.log.Debug("KVM_TIMING: Connection setup", "duration_ms", time.Since(connectStart).Milliseconds(), "mode", mode, "guid", device.GUID)
+
+	if err != nil {
+		if deviceConnection != nil {
+			deviceConnection.stop()
+		}
+
+		uc.commitRedirectionReservation(key, completed)
+
+		return nil, false, err
+	}
+
+	deviceConnection.healthTicker = time.NewTicker(HeartbeatInterval)
+
+	uc.redirMutex.Lock()
+	deviceConnection.connected = true
+	uc.commitRedirectionReservationLocked(key, completed, deviceConnection)
+	uc.redirMutex.Unlock()
+
+	return deviceConnection, true, nil
+}
+
+func (uc *UseCase) commitRedirectionReservation(key string, completed chan struct{}) {
+	uc.redirMutex.Lock()
+	defer uc.redirMutex.Unlock()
+
+	delete(uc.redirInitializing, key)
+	close(completed)
+}
+
+func (uc *UseCase) commitRedirectionReservationLocked(key string, completed chan struct{}, connection *DeviceConnection) {
+	delete(uc.redirInitializing, key)
+	uc.redirConnections[key] = connection
+
+	close(completed)
 }
 
 func (uc *UseCase) createNewConnection(c context.Context, conn *websocket.Conn, key string, device *entity.Device) (*DeviceConnection, error) {
@@ -130,35 +301,31 @@ func (uc *UseCase) createNewConnection(c context.Context, conn *websocket.Conn, 
 		return nil, err
 	}
 
-	decryptedPassword, err := uc.safeRequirements.Decrypt(device.Password)
+	connectionDevice := *device
+
+	decryptedPassword, err := uc.safeRequirements.Decrypt(connectionDevice.Password)
 	if err != nil {
 		return nil, err
 	}
 
-	device.Password = decryptedPassword
+	connectionDevice.Password = decryptedPassword
 
 	ctx, cancel := context.WithCancel(c)
 	now := time.Now()
 	deviceConnection := &DeviceConnection{
 		Conn:          conn,
 		wsmanMessages: wsmanConnection,
-		Device:        *device,
+		Device:        connectionDevice,
 		Direct:        false,
 		Mode:          key[len(device.GUID)+1:], // Extract mode from key
 		Challenge: client.AuthChallenge{
-			Username: device.Username,
-			Password: device.Password,
+			Username: connectionDevice.Username,
+			Password: connectionDevice.Password,
 		},
 		ctx:          ctx,
 		cancel:       cancel,
 		lastActivity: now,
-		lastDataRecv: now,
-		healthTicker: time.NewTicker(HeartbeatInterval),
 	}
-
-	uc.redirMutex.Lock()
-	uc.redirConnections[key] = deviceConnection
-	uc.redirMutex.Unlock()
 
 	return deviceConnection, nil
 }
@@ -194,6 +361,12 @@ func (uc *UseCase) startConnectionGoroutines(c context.Context, deviceConnection
 		uc.MonitorConnectionHealth(deviceConnection, key)
 	}()
 
+	go func() {
+		<-deviceConnection.ctx.Done()
+		uc.closeDeviceWebSocket(deviceConnection)
+		uc.closeRedirection(c, deviceConnection)
+	}()
+
 	// Start cleanup goroutine
 	go func() {
 		wg.Wait()
@@ -202,31 +375,42 @@ func (uc *UseCase) startConnectionGoroutines(c context.Context, deviceConnection
 			deviceConnection.healthTicker.Stop()
 		}
 
-		deviceConnection.cancel()
-		uc.redirection.RedirectClose(c, deviceConnection)
+		deviceConnection.stop()
+		uc.closeRedirection(c, deviceConnection)
 
 		uc.redirMutex.Lock()
-		delete(uc.redirConnections, key)
+		if uc.redirConnections[key] == deviceConnection {
+			delete(uc.redirConnections, key)
+		}
 		uc.redirMutex.Unlock()
 	}()
 }
 
-func (uc *UseCase) closeDeviceWebSocket(conn WebSocketConn, deviceConnection *DeviceConnection) {
-	if deviceConnection.ctx.Err() != nil {
-		uc.log.Debug("KVM session closed after browser disconnect", "guid", deviceConnection.Device.GUID)
-	} else {
-		uc.log.Debug("KVM session closed by AMT", "guid", deviceConnection.Device.GUID)
-	}
-
-	if conn != nil {
-		_ = conn.WriteMessage(
-			websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "AMT session ended"),
-		)
-		_ = conn.Close()
-	}
-
+func (uc *UseCase) closeDeviceWebSocket(deviceConnection *DeviceConnection) {
+	deviceConnection.mu.Lock()
 	deviceConnection.cancel()
+	conn := deviceConnection.Conn
+	deviceConnection.mu.Unlock()
+
+	deviceConnection.wsCloseOnce.Do(func() {
+		uc.log.Debug("Redirection session closing browser websocket", "guid", deviceConnection.Device.GUID, "mode", deviceConnection.Mode)
+
+		if conn == nil {
+			return
+		}
+
+		if control, ok := conn.(interface {
+			WriteControl(int, []byte, time.Time) error
+		}); ok {
+			_ = control.WriteControl(
+				websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseNormalClosure, "AMT session ended"),
+				time.Now().Add(time.Second),
+			)
+		}
+
+		_ = conn.Close()
+	})
 }
 
 func (uc *UseCase) observeDeviceReceive(deviceConnection *DeviceConnection, duration time.Duration) {
@@ -246,9 +430,7 @@ func (uc *UseCase) observeDeviceToBrowserWrite(deviceConnection *DeviceConnectio
 }
 
 func (uc *UseCase) ListenToDevice(deviceConnection *DeviceConnection) {
-	conn := deviceConnection.Conn
-
-	defer uc.closeDeviceWebSocket(conn, deviceConnection)
+	defer uc.closeDeviceWebSocket(deviceConnection)
 
 	for {
 		select {
@@ -257,14 +439,14 @@ func (uc *UseCase) ListenToDevice(deviceConnection *DeviceConnection) {
 		default:
 		}
 
-		// Update last activity time
-		deviceConnection.mu.Lock()
-		deviceConnection.lastActivity = time.Now()
-		deviceConnection.mu.Unlock()
-
 		// Measure time blocked waiting for device data
 		recvStart := time.Now()
+
 		data, err := uc.redirection.RedirectListen(deviceConnection.ctx, deviceConnection)
+		if err != nil {
+			deviceConnection.stop()
+		}
+
 		uc.observeDeviceReceive(deviceConnection, time.Since(recvStart))
 
 		if err != nil {
@@ -277,10 +459,7 @@ func (uc *UseCase) ListenToDevice(deviceConnection *DeviceConnection) {
 			continue
 		}
 
-		// Update last data received timestamp
-		deviceConnection.mu.Lock()
-		deviceConnection.lastDataRecv = time.Now()
-		deviceConnection.mu.Unlock()
+		uc.updateConnectionActivity(deviceConnection)
 
 		toSend := data
 		if !deviceConnection.Direct {
@@ -294,17 +473,41 @@ func (uc *UseCase) ListenToDevice(deviceConnection *DeviceConnection) {
 		kvmDeviceToBrowserBytes.WithLabelValues(deviceConnection.Mode).Add(float64(len(toSend)))
 		kvmDeviceToBrowserMessages.WithLabelValues(deviceConnection.Mode).Inc()
 
+		deviceConnection.mu.RLock()
+		conn := deviceConnection.Conn
+		deviceConnection.mu.RUnlock()
+
 		err = conn.WriteMessage(websocket.BinaryMessage, toSend)
 		uc.observeDeviceToBrowserWrite(deviceConnection, time.Since(start), len(toSend))
 
-		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-				_ = fmt.Errorf("interceptor - listenToDevice - websocket closed unexpectedly (writing to browser): %w", err)
-			}
-
+		if uc.handleBrowserWriteError(deviceConnection, conn, err) {
 			return
 		}
 	}
+}
+
+func (uc *UseCase) handleBrowserWriteError(deviceConnection *DeviceConnection, conn WebSocketConn, err error) bool {
+	if err == nil {
+		return false
+	}
+
+	deviceConnection.mu.Lock()
+
+	isCurrent := deviceConnection.Conn == conn
+	if isCurrent {
+		deviceConnection.cancel()
+	}
+	deviceConnection.mu.Unlock()
+
+	if !isCurrent {
+		return false
+	}
+
+	if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
+		_ = fmt.Errorf("interceptor - listenToDevice - websocket closed unexpectedly (writing to browser): %w", err)
+	}
+
+	return true
 }
 
 func (uc *UseCase) observeBrowserRead(deviceConnection *DeviceConnection, duration time.Duration) {
@@ -324,65 +527,91 @@ func (uc *UseCase) observeBrowserToDeviceSend(deviceConnection *DeviceConnection
 }
 
 func (uc *UseCase) ListenToBrowser(deviceConnection *DeviceConnection) {
-	defer deviceConnection.cancel()
+	defer deviceConnection.stop()
 
 	for {
-		select {
-		case <-deviceConnection.ctx.Done():
+		if deviceConnection.ctx.Err() != nil {
 			return
-		default:
 		}
 
-		// Update last activity time
 		deviceConnection.mu.Lock()
-		deviceConnection.lastActivity = time.Now()
+		conn := deviceConnection.Conn
 		deviceConnection.mu.Unlock()
 
 		readStart := time.Now()
-		_, msg, err := deviceConnection.Conn.ReadMessage()
+		_, msg, err := conn.ReadMessage()
+
 		uc.observeBrowserRead(deviceConnection, time.Since(readStart))
 
-		if err != nil {
-			uc.log.Debug("KVM browser listener stopped", "guid", deviceConnection.Device.GUID, "error", err)
-
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-				_ = fmt.Errorf("interceptor - listenToBrowser - websocket closed unexpectedly (reading from browser): %w", err)
-			}
-
+		if uc.handleBrowserReadError(deviceConnection, conn, err) {
 			return
 		}
 
-		toSend := msg
-		if !deviceConnection.Direct {
-			toSend = processBrowserData(msg, &deviceConnection.Challenge)
-		}
-
-		if len(toSend) == 0 {
+		if err != nil {
 			continue
 		}
 
-		// metrics: browser -> device
-		start := time.Now()
+		uc.updateConnectionActivity(deviceConnection)
+		uc.forwardBrowserMessage(deviceConnection, msg)
+	}
+}
 
-		kvmBrowserPayloadBytes.WithLabelValues(deviceConnection.Mode).Observe(float64(len(toSend)))
-		kvmBrowserToDeviceBytes.WithLabelValues(deviceConnection.Mode).Add(float64(len(toSend)))
-		kvmBrowserToDeviceMessages.WithLabelValues(deviceConnection.Mode).Inc()
+func (uc *UseCase) handleBrowserReadError(deviceConnection *DeviceConnection, conn WebSocketConn, err error) bool {
+	if err == nil {
+		return false
+	}
 
-		err = uc.redirection.RedirectSend(deviceConnection.ctx, deviceConnection, toSend)
-		uc.observeBrowserToDeviceSend(deviceConnection, time.Since(start), len(toSend))
+	deviceConnection.mu.Lock()
 
-		if err != nil {
-			_ = fmt.Errorf("interceptor - listenToBrowser - error sending message to device: %w", err)
+	currentConn := deviceConnection.Conn
+	if currentConn == conn {
+		deviceConnection.cancel()
+	}
+	deviceConnection.mu.Unlock()
 
-			return
-		}
+	if currentConn != conn {
+		return false
+	}
+
+	uc.log.Debug("KVM browser listener stopped", "guid", deviceConnection.Device.GUID, "error", err)
+
+	if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
+		_ = fmt.Errorf("interceptor - listenToBrowser - websocket closed unexpectedly (reading from browser): %w", err)
+	}
+
+	return true
+}
+
+func (uc *UseCase) forwardBrowserMessage(deviceConnection *DeviceConnection, msg []byte) {
+	toSend := msg
+	if !deviceConnection.Direct {
+		toSend = processBrowserData(msg, &deviceConnection.Challenge)
+	}
+
+	if len(toSend) == 0 {
+		return
+	}
+
+	start := time.Now()
+
+	kvmBrowserPayloadBytes.WithLabelValues(deviceConnection.Mode).Observe(float64(len(toSend)))
+	kvmBrowserToDeviceBytes.WithLabelValues(deviceConnection.Mode).Add(float64(len(toSend)))
+	kvmBrowserToDeviceMessages.WithLabelValues(deviceConnection.Mode).Inc()
+
+	err := uc.redirection.RedirectSend(deviceConnection.ctx, deviceConnection, toSend)
+	uc.observeBrowserToDeviceSend(deviceConnection, time.Since(start), len(toSend))
+
+	if err != nil {
+		_ = fmt.Errorf("interceptor - listenToBrowser - error sending message to device: %w", err)
+
+		deviceConnection.stop()
 	}
 }
 
 func (uc *UseCase) MonitorConnectionHealth(deviceConnection *DeviceConnection, key string) {
 	defer func() {
 		// Clean up on exit
-		deviceConnection.cancel()
+		deviceConnection.stop()
 	}()
 
 	for {
@@ -390,17 +619,19 @@ func (uc *UseCase) MonitorConnectionHealth(deviceConnection *DeviceConnection, k
 		case <-deviceConnection.ctx.Done():
 			return
 		case <-deviceConnection.healthTicker.C:
-			deviceConnection.mu.RLock()
-			lastDataTime := deviceConnection.lastDataRecv
-			deviceConnection.mu.RUnlock()
+			deviceConnection.mu.Lock()
 
-			// Check if device has been inactive for too long
-			if time.Since(lastDataTime) > InactivityTimeout {
-				// Device appears unresponsive, force close connection
+			expired := time.Since(deviceConnection.lastActivity) > InactivityTimeout
+			if expired {
 				deviceConnection.cancel()
+			}
+			deviceConnection.mu.Unlock()
 
+			if expired {
 				uc.redirMutex.Lock()
-				delete(uc.redirConnections, key)
+				if uc.redirConnections[key] == deviceConnection {
+					delete(uc.redirConnections, key)
+				}
 				uc.redirMutex.Unlock()
 
 				return
