@@ -185,15 +185,9 @@ func (g GoWSMANMessages) SetupWsmanClient(ctx context.Context, device entity.Dev
 		device.Password = decryptedPassword
 
 		if device.MPSUsername != "" {
-			if !HasConnections() {
-				errChan <- ErrCIRADeviceNotConnected
-
-				return
-			}
-
-			connection := GetConnectionEntry(device.GUID)
-			if connection == nil {
-				errChan <- ErrCIRADeviceNotConnected
+			connection, err := ciraTunnel(device.GUID)
+			if err != nil {
+				errChan <- err
 
 				return
 			}
@@ -237,6 +231,22 @@ func (g GoWSMANMessages) SetupWsmanClient(ctx context.Context, device entity.Dev
 	case <-ctx.Done():
 		return nil, ErrCancelled.Wrap("SetupWsmanClient", "ctx.Done", ctx.Err())
 	}
+}
+
+// ciraTunnel returns the CIRA tunnel cached for the device. Only a CIRA entry is a tunnel: a direct
+// connection cached from before the device was given the CIRA profile has no network connection to
+// write to, and using it as one panics on the first write.
+func ciraTunnel(guid string) (*ConnectionEntry, error) {
+	if !HasConnections() {
+		return nil, ErrCIRADeviceNotConnected
+	}
+
+	connection := GetConnectionEntry(guid)
+	if connection == nil || !connection.IsCIRA {
+		return nil, ErrCIRADeviceNotConnected
+	}
+
+	return connection, nil
 }
 
 func (g GoWSMANMessages) setupWsmanClientInternal(device entity.Device, isRedirection, logAMTMessages bool) (conn *ConnectionEntry, awaitAuth func(context.Context) (*ConnectionEntry, error)) {

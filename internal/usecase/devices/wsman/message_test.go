@@ -357,6 +357,56 @@ func TestDirectConnectionExpires(t *testing.T) { //nolint:paralleltest // mutate
 	require.Eventually(t, func() bool { return GetConnectionEntry(guid) == nil }, 40*expiry, expiry)
 }
 
+// A device whose record carries a CIRA username is reached through its CIRA tunnel. If the cache
+// still holds the direct connection from before the device was given the CIRA profile, that entry
+// is not a tunnel: it has no network connection, and using it as one panicked on the first write.
+func TestSetupWsmanClientDirectEntryIsNotUsedAsCIRATunnel(t *testing.T) { //nolint:paralleltest // mutates package-level state (requestQueue, queueTickTime, connections)
+	const guid = "direct-entry-not-a-tunnel"
+
+	origTick := queueTickTime
+	queueTickTime = time.Millisecond
+
+	t.Cleanup(func() { queueTickTime = origTick })
+
+	direct := &ConnectionEntry{Timer: time.NewTimer(time.Hour)} // IsCIRA is false and there is no Conny, like a direct connection
+	SetConnectionEntry(guid, direct)
+
+	t.Cleanup(func() { RemoveConnection(guid) })
+
+	stopWorker := make(chan struct{})
+	workerDone := make(chan struct{})
+
+	go func() {
+		defer close(workerDone)
+
+		for {
+			select {
+			case <-stopWorker:
+				return
+			case req := <-requestQueue:
+				req()
+				time.Sleep(queueTickTime)
+			}
+		}
+	}()
+
+	// The worker reads queueTickTime, so it must be gone before the cleanup above restores it.
+	t.Cleanup(func() {
+		close(stopWorker)
+		<-workerDone
+	})
+
+	g := NewGoWSMANMessages(logger.New("error"), passthroughCryptor{})
+	device := entity.Device{GUID: guid, MPSUsername: "mpsuser", Username: "user", Password: "pw"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := g.SetupWsmanClient(ctx, device, false, false)
+	require.ErrorIs(t, err, ErrCIRADeviceNotConnected, "a direct entry must not be taken for the device's CIRA tunnel")
+	require.False(t, direct.IsCIRA, "the direct entry is left as it was")
+}
+
 // TestCheckEncodedUUID: only 16 base64-encoded bytes may reach the library's
 // UUID decoder, which would panic on anything shorter.
 func TestCheckEncodedUUID(t *testing.T) {
