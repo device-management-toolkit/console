@@ -117,6 +117,16 @@ func insertTestedOnly(_ context.Context, d *dto.Device) (*dto.Device, error) {
 	return &dto.Device{GUID: "placeholder"}, nil
 }
 
+// updateTestedOnly stands in for Update and fails unless the handler set
+// TestConnection from the query string.
+func updateTestedOnly(_ context.Context, d *dto.Device, _ map[string]bool) (*dto.Device, error) {
+	if !d.TestConnection {
+		return nil, devices.ErrDatabase
+	}
+
+	return &dto.Device{GUID: "guid"}, nil
+}
+
 func TestDevicesRoutes(t *testing.T) {
 	t.Parallel()
 
@@ -404,6 +414,18 @@ func TestDevicesRoutes(t *testing.T) {
 				device.EXPECT().Update(context.Background(), deviceTest, requestDeviceFields).Return(deviceTest, nil)
 			},
 			response:     responseDevice,
+			requestBody:  requestDevice,
+			tenantID:     "tenantId",
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:   "update device - testConnection is passed to the use case",
+			method: http.MethodPatch,
+			url:    "/api/v1/devices?testConnection=true",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().Update(context.Background(), gomock.Any(), requestDeviceFields).DoAndReturn(updateTestedOnly)
+			},
+			response:     &dto.Device{GUID: "guid"},
 			requestBody:  requestDevice,
 			tenantID:     "tenantId",
 			expectedCode: http.StatusOK,

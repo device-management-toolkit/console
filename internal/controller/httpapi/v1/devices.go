@@ -403,6 +403,7 @@ func (dr *deviceRoutes) update(c *gin.Context) {
 	}
 
 	device.TenantID = middleware.TenantID(c)
+	device.TestConnection, _ = strconv.ParseBool(c.Query("testConnection"))
 
 	fields, err := providedJSONFieldsFromBody(body)
 	if err != nil {
