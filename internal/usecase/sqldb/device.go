@@ -590,8 +590,6 @@ func (r *DeviceRepo) recordUpdate(d *entity.Device) squirrel.UpdateBuilder {
 		Set("guid", d.GUID).
 		Set("hostname", d.Hostname).
 		Set("tags", d.Tags).
-		Set("mpsinstance", d.MPSInstance).
-		Set("connectionstatus", d.ConnectionStatus).
 		Set("mpsusername", d.MPSUsername).
 		Set("tenantid", d.TenantID).
 		Set("friendlyname", d.FriendlyName).
@@ -613,18 +611,28 @@ func (r *DeviceRepo) recordUpdate(d *entity.Device) squirrel.UpdateBuilder {
 		Where("guid = ? AND tenantid = ?", d.GUID, d.TenantID)
 }
 
-// Update writes d over the live device with the same GUID and tenant. It
-// returns false when there is none, which includes a device deleted since the
-// caller read it. id and createddate are immutable and are not written.
-func (r *DeviceRepo) Update(_ context.Context, d *entity.Device) (bool, error) {
-	sqlQuery, args, err := r.recordUpdate(d).
+func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error) {
+	return r.UpdateFields(ctx, d, nil)
+}
+
+func (r *DeviceRepo) UpdateFields(ctx context.Context, d *entity.Device, fields map[string]bool) (bool, error) {
+	builder := r.recordUpdate(d)
+	if fields == nil || fields["mpsinstance"] {
+		builder = builder.Set("mpsinstance", d.MPSInstance)
+	}
+
+	if fields == nil || fields["connectionstatus"] {
+		builder = builder.Set("connectionstatus", d.ConnectionStatus)
+	}
+
+	sqlQuery, args, err := builder.
 		Where(liveWhere).
 		ToSql()
 	if err != nil {
 		return false, ErrDeviceDatabase.Wrap("Update", "r.Builder", err)
 	}
 
-	res, err := r.Pool.ExecContext(context.Background(), sqlQuery, args...)
+	res, err := r.Pool.ExecContext(ctx, sqlQuery, args...)
 	if err != nil {
 		return false, ErrDeviceDatabase.Wrap("Update", "r.Pool.Exec", err)
 	}
@@ -661,6 +669,85 @@ func (r *DeviceRepo) UpdateConnectionStatus(_ context.Context, guid string, stat
 	_, err = r.Pool.ExecContext(context.Background(), sqlQuery, args...)
 	if err != nil {
 		return ErrDeviceDatabase.Wrap("UpdateConnectionStatus", "r.Pool.Exec", err)
+	}
+
+	return nil
+}
+
+// SetConnectionInstance records this Console instance and connected status for a device.
+func (r *DeviceRepo) SetConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	now := time.Now().Format("2006-01-02 15:04:05")
+	builder := r.Builder.
+		Update("devices").
+		Set("mpsinstance", instanceName).
+		Set("connectionstatus", true).
+		Set("lastconnected", now).
+		Where("guid = ?", guid)
+
+	sqlQuery, args, err := builder.ToSql()
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("SetConnectionInstance", "r.Builder", err)
+	}
+
+	result, err := r.Pool.ExecContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("SetConnectionInstance", "r.Pool.Exec", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("SetConnectionInstance", "result.RowsAffected", err)
+	}
+
+	if rowsAffected == 0 {
+		return ErrDeviceDatabase.Wrap("SetConnectionInstance", "device not found", sql.ErrNoRows)
+	}
+
+	return nil
+}
+
+// ClearConnectionInstance clears a device only when it is still owned by instanceName.
+func (r *DeviceRepo) ClearConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	now := time.Now().Format("2006-01-02 15:04:05")
+	builder := r.Builder.
+		Update("devices").
+		Set("mpsinstance", "").
+		Set("connectionstatus", false).
+		Set("lastdisconnected", now).
+		Where("guid = ?", guid).
+		Where("mpsinstance = ?", instanceName)
+
+	sqlQuery, args, err := builder.ToSql()
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("ClearConnectionInstance", "r.Builder", err)
+	}
+
+	_, err = r.Pool.ExecContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("ClearConnectionInstance", "r.Pool.Exec", err)
+	}
+
+	return nil
+}
+
+// ClearInstanceStatus clears all devices owned by a shutdown Console instance.
+func (r *DeviceRepo) ClearInstanceStatus(ctx context.Context, instanceName string) error {
+	now := time.Now().Format("2006-01-02 15:04:05")
+	builder := r.Builder.
+		Update("devices").
+		Set("mpsinstance", "").
+		Set("connectionstatus", false).
+		Set("lastdisconnected", now).
+		Where("mpsinstance = ?", instanceName)
+
+	sqlQuery, args, err := builder.ToSql()
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("ClearInstanceStatus", "r.Builder", err)
+	}
+
+	_, err = r.Pool.ExecContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return ErrDeviceDatabase.Wrap("ClearInstanceStatus", "r.Pool.Exec", err)
 	}
 
 	return nil

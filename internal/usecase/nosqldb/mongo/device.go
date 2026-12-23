@@ -26,8 +26,8 @@ type deviceUpdateFields struct {
 	GUID             string  `bson:"guid"`
 	Hostname         string  `bson:"hostname"`
 	Tags             string  `bson:"tags"`
-	MPSInstance      string  `bson:"mpsinstance"`
-	ConnectionStatus bool    `bson:"connectionstatus"`
+	MPSInstance      *string `bson:"mpsinstance,omitempty"`
+	ConnectionStatus *bool   `bson:"connectionstatus,omitempty"`
 	MPSUsername      string  `bson:"mpsusername"`
 	TenantID         string  `bson:"tenantid"`
 	FriendlyName     string  `bson:"friendlyname"`
@@ -58,6 +58,8 @@ type deviceRestoreFields struct {
 }
 
 const maxGUIDMatches = 2
+
+const deviceConnectionStatus = "connectionstatus"
 
 var _ devices.Repository = (*DeviceRepo)(nil)
 
@@ -231,6 +233,10 @@ func (r *DeviceRepo) Delete(ctx context.Context, guid, tenantID string) (bool, e
 }
 
 func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error) {
+	return r.UpdateFields(ctx, d, nil)
+}
+
+func (r *DeviceRepo) UpdateFields(ctx context.Context, d *entity.Device, fields map[string]bool) (bool, error) {
 	if !identifierRegex.MatchString(d.GUID) {
 		return false, errDeviceDatabase.Wrap("Update", "validate", nil)
 	}
@@ -239,12 +245,24 @@ func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error)
 		return false, errDeviceDatabase.Wrap("Update", "validate", nil)
 	}
 
+	update := recordUpdateFields(d)
+
+	if fields != nil {
+		if !fields["mpsinstance"] {
+			update.MPSInstance = nil
+		}
+
+		if !fields["connectionstatus"] {
+			update.ConnectionStatus = nil
+		}
+	}
+
 	// Only a live device is written, so an edit cannot revive one deleted
 	// since the caller read it.
 	res, err := r.col.UpdateOne(
 		ctx,
 		liveFilter(bson.M{fieldGUID: d.GUID, fieldTenantID: d.TenantID}),
-		deviceUpdateDocument{Set: recordUpdateFields(d)},
+		deviceUpdateDocument{Set: update},
 	)
 	if err != nil {
 		return false, errDeviceDatabase.Wrap("Update", "UpdateOne", err)
@@ -261,8 +279,8 @@ func recordUpdateFields(d *entity.Device) deviceUpdateFields {
 		GUID:             d.GUID,
 		Hostname:         d.Hostname,
 		Tags:             d.Tags,
-		MPSInstance:      d.MPSInstance,
-		ConnectionStatus: d.ConnectionStatus,
+		MPSInstance:      &d.MPSInstance,
+		ConnectionStatus: &d.ConnectionStatus,
 		MPSUsername:      d.MPSUsername,
 		TenantID:         d.TenantID,
 		FriendlyName:     d.FriendlyName,
@@ -361,7 +379,7 @@ func (r *DeviceRepo) UpdateConnectionStatus(ctx context.Context, guid string, st
 
 	now := time.Now()
 
-	set := bson.M{"connectionstatus": status}
+	set := bson.M{deviceConnectionStatus: status}
 	if status {
 		set["lastconnected"] = now
 	} else {
@@ -378,6 +396,64 @@ func (r *DeviceRepo) UpdateConnectionStatus(ctx context.Context, guid string, st
 
 // UpdateLastSeen fires on every CIRA heartbeat, so it touches only lastseen —
 // never lastupdated (would amplify writes at scale).
+
+func (r *DeviceRepo) SetConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	if !identifierRegex.MatchString(guid) {
+		return errDeviceDatabase.Wrap("SetConnectionInstance", "validate", nil)
+	}
+
+	now := time.Now()
+
+	result, err := r.col.UpdateOne(
+		ctx,
+		bson.M{fieldGUID: guid},
+		bson.M{opSet: bson.M{fieldMPSInstance: instanceName, deviceConnectionStatus: true, "lastconnected": now}},
+	)
+	if err != nil {
+		return errDeviceDatabase.Wrap("SetConnectionInstance", "UpdateOne", err)
+	}
+
+	if result.MatchedCount == 0 {
+		return errDeviceDatabase.Wrap("SetConnectionInstance", "device not found", mongo.ErrNoDocuments)
+	}
+
+	return nil
+}
+
+func (r *DeviceRepo) ClearConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	if !identifierRegex.MatchString(guid) {
+		return errDeviceDatabase.Wrap("ClearConnectionInstance", "validate", nil)
+	}
+
+	now := time.Now()
+
+	_, err := r.col.UpdateOne(
+		ctx,
+		bson.M{fieldGUID: guid, fieldMPSInstance: instanceName},
+		bson.M{opSet: bson.M{fieldMPSInstance: nil, deviceConnectionStatus: false, "lastdisconnected": now}},
+	)
+	if err != nil {
+		return errDeviceDatabase.Wrap("ClearConnectionInstance", "UpdateOne", err)
+	}
+
+	return nil
+}
+
+func (r *DeviceRepo) ClearInstanceStatus(ctx context.Context, instanceName string) error {
+	now := time.Now()
+
+	_, err := r.col.UpdateMany(
+		ctx,
+		bson.M{fieldMPSInstance: instanceName},
+		bson.M{opSet: bson.M{fieldMPSInstance: nil, deviceConnectionStatus: false, "lastdisconnected": now}},
+	)
+	if err != nil {
+		return errDeviceDatabase.Wrap("ClearInstanceStatus", "UpdateMany", err)
+	}
+
+	return nil
+}
+
 func (r *DeviceRepo) UpdateLastSeen(ctx context.Context, guid string) error {
 	if !identifierRegex.MatchString(guid) {
 		return errDeviceDatabase.Wrap("UpdateLastSeen", "validate", nil)
