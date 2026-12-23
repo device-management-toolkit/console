@@ -222,19 +222,20 @@ func (uc *UseCase) GetDomainInformation(ctx context.Context, activation, domainN
 		return nil, nil
 	}
 
-	// Use GetByNameWithCert to retrieve domain with certificate from Vault
+	// Use GetByNameWithCert to retrieve the domain with its certificate: from the
+	// database row, or from Vault for a legacy domain whose row has no certificate
 	domain, err = uc.domains.GetByNameWithCert(ctx, domainName, tenantID)
 	if err != nil || domain == nil {
 		return nil, ErrNotFound.WrapWithMessage("Export", "uc.domains.Get", "No domain found")
 	}
 
-	// Decrypt password if it came from database (legacy) - Vault stores unencrypted
+	// Decrypt the password stored in the database row; a legacy Vault entry holds it unencrypted
 	if domain.ProvisioningCertPassword != "" {
 		decrypted, err := uc.safeRequirements.Decrypt(domain.ProvisioningCertPassword)
 		if err == nil {
 			domain.ProvisioningCertPassword = decrypted
 		}
-		// If decryption fails, assume it's already in plain text (from Vault)
+		// If decryption fails, assume it's already in plain text (from a legacy Vault entry)
 	}
 
 	return domain, nil
