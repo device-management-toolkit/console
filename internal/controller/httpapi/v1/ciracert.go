@@ -8,7 +8,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/device-management-toolkit/go-wsman-messages/v2/pkg/security"
+
 	"github.com/device-management-toolkit/console/config"
+	"github.com/device-management-toolkit/console/internal/certificates"
 	"github.com/device-management-toolkit/console/pkg/logger"
 )
 
@@ -27,13 +30,41 @@ func (f *FileCertReader) ReadCert() ([]byte, error) {
 	return os.ReadFile(f.Path)
 }
 
+// StoreCertReader reads the root certificate from the secret store, where Console keeps its CIRA
+// certificates when one is configured.
+type StoreCertReader struct {
+	Store security.Storager
+}
+
+// ReadCert loads the root certificate from the store and returns it PEM encoded.
+func (s *StoreCertReader) ReadCert() ([]byte, error) {
+	cert, _, err := certificates.LoadCertificateFromStore(s.Store, certificates.RootCertName)
+	if err != nil {
+		return nil, err
+	}
+
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), nil
+}
+
+// newRootCertReader picks the source of the root certificate the same way startup does: the secret
+// store when it can hold certificates, config/root_cert.pem otherwise.
+func newRootCertReader(store security.Storager) CertReader {
+	if _, ok := store.(certificates.ObjectStorager); ok {
+		return &StoreCertReader{Store: store}
+	}
+
+	return &FileCertReader{Path: certificates.RootCertPath}
+}
+
 type ciraCertRoutes struct {
 	l          logger.Interface
 	certReader CertReader
 }
 
-func NewCIRACertRoutes(handler *gin.RouterGroup, l logger.Interface, cfg *config.Config) {
-	NewCIRACertRoutesWithReader(handler, l, &FileCertReader{Path: "config/root_cert.pem"}, cfg)
+// NewCIRACertRoutes serves the CIRA root certificate. store is the secret store Console keeps its
+// CIRA certificates in, or nil when it runs without one.
+func NewCIRACertRoutes(handler *gin.RouterGroup, l logger.Interface, cfg *config.Config, store security.Storager) {
+	NewCIRACertRoutesWithReader(handler, l, newRootCertReader(store), cfg)
 }
 
 // NewCIRACertRoutesWithReader creates routes with a custom cert reader (for testing).
@@ -51,11 +82,11 @@ func NewCIRACertRoutesWithReader(handler *gin.RouterGroup, l logger.Interface, c
 }
 
 func (r *ciraCertRoutes) getCIRACert(c *gin.Context) {
-	// Read the root certificate file
+	// Read the root certificate
 	certData, err := r.certReader.ReadCert()
 	if err != nil {
-		r.l.Error(err, "http - CIRA cert - v1 - getCIRACert - failed to read certificate file")
-		c.String(http.StatusInternalServerError, "Failed to read certificate file")
+		r.l.Error(err, "http - CIRA cert - v1 - getCIRACert - failed to read certificate")
+		c.String(http.StatusInternalServerError, "Failed to read certificate")
 
 		return
 	}

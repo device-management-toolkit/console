@@ -75,6 +75,8 @@ type Usecases struct {
 	Exporter           export.Exporter
 	// AdminAuth is nil unless standalone auth uses AUTH_SECRET_BACKEND=keyring.
 	AdminAuth adminauth.Feature
+	// CertStore is the secret store the CIRA certificates are kept in, nil when Console runs without one.
+	CertStore security.Storager
 }
 
 // NewUseCases wires every use case from a repo bundle. The caller picks the
@@ -103,5 +105,6 @@ func NewUseCases(repos *Repos, log logger.Interface, certStore security.Storager
 		WirelessProfiles:   wificonfig,
 		ProfileWiFiConfigs: pwc,
 		Exporter:           export.NewFileExporter(),
+		CertStore:          certStore,
 	}
 }

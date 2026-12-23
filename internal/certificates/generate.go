@@ -23,6 +23,9 @@ import (
 // Certificate file path constants.
 const (
 	RootCertPath = "config/root_cert.pem"
+
+	// RootCertName is the name of the CIRA root certificate in the secret store (certs/root).
+	RootCertName = "root"
 	RootKeyPath  = "config/root_key.pem"
 
 	// keyFilePerm limits generated private key files to owner read/write.
@@ -202,7 +205,7 @@ func CheckAndLoadOrGenerateRootCertificate(addThumbPrintToName bool, commonName,
 // When a new certificate is generated, it is stored in Vault (if available) and locally.
 // Certificate is stored at: {basePath}/certs/root.
 func LoadOrGenerateRootCertificateWithVault(store security.Storager, addThumbPrintToName bool, commonName, country, organization string, strong bool) (*x509.Certificate, *rsa.PrivateKey, error) {
-	const certName = "root"
+	const certName = RootCertName
 
 	// Try Vault first (primary store for high-value certs)
 	if store != nil {

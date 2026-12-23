@@ -83,7 +83,7 @@ CgKCAQEA0Z6L7r5Q
 			certData:      nil,
 			certErr:       errors.New("file not found"),
 			expectedCode:  http.StatusInternalServerError,
-			shouldContain: "Failed to read certificate file",
+			shouldContain: "Failed to read certificate",
 		},
 		{
 			name:          "get CIRA cert - invalid PEM format",
@@ -231,7 +231,7 @@ func TestCIRACertRoutes_ReadError(t *testing.T) {
 	engine.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusInternalServerError, w.Code)
-	require.Contains(t, w.Body.String(), "Failed to read certificate file")
+	require.Contains(t, w.Body.String(), "Failed to read certificate")
 }
 
 func TestCIRACertRoutes_DisabledReturns404(t *testing.T) {
