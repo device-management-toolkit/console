@@ -672,14 +672,10 @@ func (uc *UseCase) insertProfileWifiConfigs(ctx context.Context, d *dto.Profile)
 	return links, nil
 }
 
-// Always delete; wifi configs are only valid on DHCP profiles.
+// replaceProfileWifiConfigs swaps the profile's stored wireless config links for the ones in d.
 func (uc *UseCase) replaceProfileWifiConfigs(ctx context.Context, d *dto.Profile) ([]dto.ProfileWiFiConfigs, error) {
 	if err := uc.profileWifiConfig.DeleteByProfileName(ctx, d.ProfileName, d.TenantID); err != nil {
 		return nil, ErrDatabase.Wrap("replaceProfileWifiConfigs", "uc.profileWifiConfig.DeleteByProfileName", err)
-	}
-
-	if !d.DHCPEnabled {
-		return d.WiFiConfigs, nil
 	}
 
 	return uc.insertProfileWifiConfigs(ctx, d)
