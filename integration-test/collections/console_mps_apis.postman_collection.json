@@ -2120,6 +2120,47 @@
 					"response": []
 				},
 				{
+					"name": "Get Redirect Status",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test(\"Status code is 200\", function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"pm.test(\"No redirection session is connected\", function () {",
+									"    var jsonData = pm.response.json();",
+									"    pm.expect(jsonData.isKVMConnected).to.be.false;",
+									"    pm.expect(jsonData.isSOLConnected).to.be.false;",
+									"    pm.expect(jsonData.isIDERConnected).to.be.false;",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/devices/redirectstatus/143e4567-e89b-12d3-a456-426614174000",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"devices",
+								"redirectstatus",
+								"143e4567-e89b-12d3-a456-426614174000"
+							]
+						}
+					},
+					"response": []
+				},
+				{
 					"name": "Export Devices",
 					"event": [
 						{

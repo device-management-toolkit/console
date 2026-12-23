@@ -49,6 +49,7 @@ type UseCase struct {
 	redirection       Redirection
 	redirConnections  map[string]*DeviceConnection
 	redirMutex        sync.RWMutex // Protects redirConnections map
+	redirectSessions  *redirectRegistry
 	log               logger.Interface
 	safeRequirements  security.Cryptor
 	softDelete        bool          // Delete flags the record instead of removing it
@@ -82,6 +83,7 @@ func New(r Repository, d WSMAN, redirection Redirection, log logger.Interface, s
 		device:           d,
 		redirection:      redirection,
 		redirConnections: make(map[string]*DeviceConnection),
+		redirectSessions: newRedirectRegistry(),
 		log:              log,
 		safeRequirements: safeRequirements,
 

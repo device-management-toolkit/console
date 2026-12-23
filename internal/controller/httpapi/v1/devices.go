@@ -438,12 +438,7 @@ func (dr *deviceRoutes) delete(c *gin.Context) {
 }
 
 func (dr *deviceRoutes) redirectStatus(c *gin.Context) {
-	_ = c.Param("guid")
-	result := map[string]bool{
-		"isSOLConnected":  false, // device.solConnect,
-		"isIDERConnected": false, // device.iderConnect,
-	}
-	c.JSON(http.StatusOK, result)
+	c.JSON(http.StatusOK, dr.t.GetRedirectStatus(middleware.TenantID(c), c.Param("guid")))
 }
 
 func (dr *deviceRoutes) getTags(c *gin.Context) {

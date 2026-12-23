@@ -120,7 +120,8 @@ func (f *FuegoAdapter) registerDeviceQueryRoutes() {
 		f.server, "/api/v1/devices/redirectstatus/{guid}", f.getRedirectStatus,
 		fuego.OptionTags("Devices"),
 		fuego.OptionSummary("Get Redirect Status"),
-		fuego.OptionDescription("Retrieve redirect status for a specific device"),
+		fuego.OptionDescription("Report whether KVM, SOL and IDER redirection sessions are connected for a device. "+
+			"The result covers only sessions held by the Console instance that answers the request."),
 		fuego.OptionPath("guid", "Device GUID"),
 		protectedRouteOptions(),
 	)
@@ -409,16 +410,8 @@ func (f *FuegoAdapter) exportDevices(_ fuego.ContextNoBody) (dto.DeviceExport, e
 	}, nil
 }
 
-type DeviceRedirectStatusResponse struct {
-	IsSOLConnected  bool `json:"isSOLConnected"`
-	IsIDERConnected bool `json:"isIDERConnected"`
-}
-
-func (f *FuegoAdapter) getRedirectStatus(_ fuego.ContextNoBody) (DeviceRedirectStatusResponse, error) {
-	return DeviceRedirectStatusResponse{
-		IsSOLConnected:  false,
-		IsIDERConnected: false,
-	}, nil
+func (f *FuegoAdapter) getRedirectStatus(_ fuego.ContextNoBody) (dto.RedirectStatus, error) {
+	return dto.RedirectStatus{}, nil
 }
 
 func (f *FuegoAdapter) getDeviceCertificate(_ fuego.ContextNoBody) (dto.Certificate, error) {

@@ -492,6 +492,17 @@ func TestDevicesRoutes(t *testing.T) {
 			response:     devices.ErrDatabase,
 			expectedCode: http.StatusBadRequest,
 		},
+		{
+			name:     "get redirect status scoped to tenant",
+			method:   http.MethodGet,
+			url:      "/api/v1/devices/redirectstatus/guid-1",
+			tenantID: "tenant1",
+			mock: func(device *mocks.MockDeviceManagementFeature) {
+				device.EXPECT().GetRedirectStatus("tenant1", "guid-1").Return(dto.RedirectStatus{IsKVMConnected: true, IsIDERConnected: true})
+			},
+			response:     dto.RedirectStatus{IsKVMConnected: true, IsIDERConnected: true},
+			expectedCode: http.StatusOK,
+		},
 	}
 
 	for _, tc := range tests {

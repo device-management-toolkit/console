@@ -1047,6 +1047,20 @@ func (mr *MockDeviceManagementFeatureMockRecorder) GetPowerState(ctx, guid, tena
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPowerState", reflect.TypeOf((*MockDeviceManagementFeature)(nil).GetPowerState), ctx, guid, tenantID)
 }
 
+// GetRedirectStatus mocks base method.
+func (m *MockDeviceManagementFeature) GetRedirectStatus(tenantID, guid string) dto.RedirectStatus {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetRedirectStatus", tenantID, guid)
+	ret0, _ := ret[0].(dto.RedirectStatus)
+	return ret0
+}
+
+// GetRedirectStatus indicates an expected call of GetRedirectStatus.
+func (mr *MockDeviceManagementFeatureMockRecorder) GetRedirectStatus(tenantID, guid any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRedirectStatus", reflect.TypeOf((*MockDeviceManagementFeature)(nil).GetRedirectStatus), tenantID, guid)
+}
+
 // GetRemoteEraseCapabilities mocks base method.
 func (m *MockDeviceManagementFeature) GetRemoteEraseCapabilities(ctx context.Context, guid, tenantID string) (dto.BootCapabilities, error) {
 	m.ctrl.T.Helper()
