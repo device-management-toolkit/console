@@ -138,6 +138,9 @@ type (
 		// CIRACertReissueEnabled lets Console replace a stored leaf whose size differs from
 		// CIRACertKeySize at startup, under the existing root. Off by default.
 		CIRACertReissueEnabled bool `yaml:"cira_cert_reissue_enabled" env:"APP_CIRA_CERT_REISSUE_ENABLED"`
+		// SoftDeleteDevices keeps a deleted device's row, flagged, so adding the
+		// same GUID again restores it. Off by default: delete removes the row.
+		SoftDeleteDevices bool `yaml:"soft_delete_devices" env:"APP_SOFT_DELETE_DEVICES"`
 	}
 
 	// HTTP -.
@@ -280,6 +283,7 @@ func defaultConfig() *Config {
 			AllowInsecureCiphers: false,
 			DisableCIRA:          true,
 			CIRACertKeySize:      DefaultCIRACertKeySize,
+			SoftDeleteDevices:    false,
 		},
 		HTTP: HTTP{
 			Host: "",
