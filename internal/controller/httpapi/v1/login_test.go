@@ -475,9 +475,15 @@ func TestLogin_EmptyConfiguredPasswordRejected(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
+// Failures below maxFailedLoginAttempts must not block a later correct login.
+// The limit itself is covered by the login_ratelimit_test.go cases.
+//
 //nolint:paralleltest // shared global config.ConsoleConfig
-func TestLogin_FailedAttemptsDoNotThrottleAuthentication(t *testing.T) {
-	const failedAttempts = 6
+func TestLogin_FailedAttemptsBelowLimitDoNotThrottleAuthentication(t *testing.T) {
+	resetLoginAttempts(t)
+
+	// Index failedAttempts is the correct login; every earlier index is a failure.
+	failedAttempts := maxFailedLoginAttempts - 1
 
 	for _, backend := range []string{"config", "keyring"} {
 		cfg := cookieAuthTestConfig(t)

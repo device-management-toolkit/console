@@ -89,6 +89,65 @@ func TestSetupHTTPHandlerSetsNoSniffAheadOfCORS(t *testing.T) {
 	}
 }
 
+// The client IP feeds login rate limiting, so the trusted-proxy boundary must
+// hold on the real engine built by setupHTTPHandler, not only on a bare gin.New().
+//
+//nolint:paralleltest // setupHTTPHandler mutates global gin mode and reads GIN_MODE, which TestRun writes
+func TestSetupHTTPHandlerClientIPTrustedProxies(t *testing.T) {
+	const (
+		directPeer  = "198.51.100.1:12345"
+		spoofedFrom = "203.0.113.9"
+	)
+
+	tests := []struct {
+		name           string
+		trustedProxies []string
+		wantClientIP   string
+	}{
+		{
+			name:         "default config ignores spoofed forwarding headers",
+			wantClientIP: "198.51.100.1",
+		},
+		{
+			name:           "configured trusted proxy yields the forwarded client IP",
+			trustedProxies: []string{"198.51.100.1"},
+			wantClientIP:   spoofedFrom,
+		},
+		{
+			name:           "invalid proxy entry falls back to trusting none",
+			trustedProxies: []string{"not-an-ip"},
+			wantClientIP:   "198.51.100.1",
+		},
+	}
+
+	prev := config.ConsoleConfig
+
+	t.Cleanup(func() { config.ConsoleConfig = prev })
+
+	for _, tc := range tests {
+		cfg := &config.Config{}
+		cfg.AllowedOrigins = []string{"https://allowed.example"}
+		cfg.AllowedHeaders = []string{"Content-Type"}
+		cfg.Disabled = true
+		cfg.TrustedProxies = tc.trustedProxies
+
+		config.ConsoleConfig = cfg
+
+		handler := setupHTTPHandler(cfg, logger.New("error"), &usecase.Usecases{})
+		handler.GET("/clientip", func(c *gin.Context) { c.String(http.StatusOK, c.ClientIP()) })
+
+		req := httptest.NewRequest(http.MethodGet, "/clientip", http.NoBody)
+		req.RemoteAddr = directPeer
+		req.Header.Set("X-Forwarded-For", spoofedFrom)
+
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, tc.name)
+		require.Equal(t, tc.wantClientIP, w.Body.String(), tc.name)
+	}
+}
+
 func TestNewOriginChecker(t *testing.T) {
 	t.Parallel()
 

@@ -528,7 +528,7 @@ func shufflePassword(password []byte) error {
 
 // handleAdminPassword ensures cfg.AdminPassword is set, generating one and
 // persisting it to config.yml on first run if nothing was provided via config
-// or environment. When auth is disabled, LoginRoute.credentialsAccepted lets
+// or environment. When auth is disabled, LoginRoute.handleBasicAuth lets
 // any credentials through, so there is no admin credential to generate.
 func handleAdminPassword(cfg *config.Config) {
 	if cfg.Disabled {

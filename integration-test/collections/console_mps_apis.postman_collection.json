@@ -4937,6 +4937,403 @@
 					"response": []
 				}
 			]
+		},
+		{
+			"name": "Login rate limit (opt-in)",
+			"description": "Opt-in: set enableLoginRateLimitTests=true in the environment and run against a server with auth enabled (auth.disabled=false). Limits apply per client IP, so these requests lock out the runner's IP for 15 minutes; keep this folder last and restart the server or wait out the window before re-running. Without that variable each request only asserts the auth-disabled response (200), so this folder is safe in auth-disabled CI.",
+			"item": [
+				{
+					"name": "Failed login attempt 1 of 5 returns 401",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
+									"pm.test(\"Status code is 401\", function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"username\": \"{{adminUsername}}\",\n    \"password\": \"wrong-password\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/authorize",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"authorize"
+							]
+						},
+						"description": "Opt-in rate-limit scenario. Each wrong password from this client counts toward the limit of five failures per 15 minutes."
+					},
+					"response": []
+				},
+				{
+					"name": "Failed login attempt 2 of 5 returns 401",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
+									"pm.test(\"Status code is 401\", function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"username\": \"{{adminUsername}}\",\n    \"password\": \"wrong-password\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/authorize",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"authorize"
+							]
+						},
+						"description": "Opt-in rate-limit scenario. Each wrong password from this client counts toward the limit of five failures per 15 minutes."
+					},
+					"response": []
+				},
+				{
+					"name": "Failed login attempt 3 of 5 returns 401",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
+									"pm.test(\"Status code is 401\", function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"username\": \"{{adminUsername}}\",\n    \"password\": \"wrong-password\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/authorize",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"authorize"
+							]
+						},
+						"description": "Opt-in rate-limit scenario. Each wrong password from this client counts toward the limit of five failures per 15 minutes."
+					},
+					"response": []
+				},
+				{
+					"name": "Failed login attempt 4 of 5 returns 401",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
+									"pm.test(\"Status code is 401\", function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"username\": \"{{adminUsername}}\",\n    \"password\": \"wrong-password\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/authorize",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"authorize"
+							]
+						},
+						"description": "Opt-in rate-limit scenario. Each wrong password from this client counts toward the limit of five failures per 15 minutes."
+					},
+					"response": []
+				},
+				{
+					"name": "Failed login attempt 5 of 5 returns 401",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
+									"pm.test(\"Status code is 401\", function () {",
+									"    pm.response.to.have.status(401);",
+									"});",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"username\": \"{{adminUsername}}\",\n    \"password\": \"wrong-password\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/authorize",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"authorize"
+							]
+						},
+						"description": "Opt-in rate-limit scenario. Each wrong password from this client counts toward the limit of five failures per 15 minutes."
+					},
+					"response": []
+				},
+				{
+					"name": "Failed login attempt 6 is rate limited (429)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
+									"pm.test(\"Status code is 429\", function () {",
+									"    pm.response.to.have.status(429);",
+									"});",
+									"    pm.test(\"Error is rate_limited\", function () {",
+									"        pm.expect(pm.response.json().error).to.equal(\"rate_limited\");",
+									"    });",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"username\": \"{{adminUsername}}\",\n    \"password\": \"wrong-password\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/authorize",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"authorize"
+							]
+						},
+						"description": "The sixth attempt within the window is rejected with HTTP 429 before credentials are checked."
+					},
+					"response": []
+				},
+				{
+					"name": "Correct credentials while blocked return 429",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var enabled = pm.environment.get(\"enableLoginRateLimitTests\") === \"true\";",
+									"if (!enabled) {",
+									"    pm.test(\"Auth disabled: any credentials accepted (rate limit not exercised)\", function () {",
+									"        pm.response.to.have.status(200);",
+									"    });",
+									"} else {",
+									"pm.test(\"Status code is 429\", function () {",
+									"    pm.response.to.have.status(429);",
+									"});",
+									"    pm.test(\"Error is rate_limited\", function () {",
+									"        pm.expect(pm.response.json().error).to.equal(\"rate_limited\");",
+									"    });",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"username\": \"{{adminUsername}}\",\n    \"password\": \"{{adminPassword}}\"\n}",
+							"options": {
+								"raw": {
+									"language": "json"
+								}
+							}
+						},
+						"url": {
+							"raw": "{{protocol}}://{{host}}/api/v1/authorize",
+							"protocol": "{{protocol}}",
+							"host": [
+								"{{host}}"
+							],
+							"path": [
+								"api",
+								"v1",
+								"authorize"
+							]
+						},
+						"description": "A correct password is still rejected while this client is rate limited."
+					},
+					"response": []
+				}
+			]
 		}
 	],
 	"event": [

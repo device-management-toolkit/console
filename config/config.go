@@ -145,10 +145,18 @@ type (
 
 	// HTTP -.
 	HTTP struct {
-		Host             string   `yaml:"host" env:"HTTP_HOST"`
-		Port             string   `env-required:"true" yaml:"port" env:"HTTP_PORT"`
-		AllowedOrigins   []string `env-required:"true" yaml:"allowed_origins" env:"HTTP_ALLOWED_ORIGINS"`
-		AllowedHeaders   []string `env-required:"true" yaml:"allowed_headers" env:"HTTP_ALLOWED_HEADERS"`
+		Host           string   `yaml:"host" env:"HTTP_HOST"`
+		Port           string   `env-required:"true" yaml:"port" env:"HTTP_PORT"`
+		AllowedOrigins []string `env-required:"true" yaml:"allowed_origins" env:"HTTP_ALLOWED_ORIGINS"`
+		AllowedHeaders []string `env-required:"true" yaml:"allowed_headers" env:"HTTP_ALLOWED_HEADERS"`
+		// TrustedProxies lists the reverse proxy/gateway IPs or CIDRs allowed to
+		// set X-Forwarded-For/X-Real-IP for c.ClientIP() (used by login rate
+		// limiting and audit logs). Empty (the default) trusts none, so
+		// ClientIP() always reads the direct connection's RemoteAddr: headers
+		// cannot be spoofed, but when a reverse proxy is in front of the server,
+		// all clients share that proxy's address. Listing the proxy here makes
+		// ClientIP() read the real client address from the forwarded headers.
+		TrustedProxies   []string `yaml:"trusted_proxies" env:"HTTP_TRUSTED_PROXIES"`
 		AllowCredentials bool     `yaml:"allow_credentials" env:"HTTP_ALLOW_CREDENTIALS"`
 		WSCompression    bool     `yaml:"ws_compression" env:"WS_COMPRESSION"`
 		TLS              TLS      `yaml:"tls"`
