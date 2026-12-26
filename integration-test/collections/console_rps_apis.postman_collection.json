@@ -4034,60 +4034,6 @@
 							"response": []
 						},
 						{
-							"name": "Create AMT profile with DHCP enabled false and Wifi configs",
-							"event": [
-								{
-									"listen": "test",
-									"script": {
-										"exec": [
-											"pm.test(\"Status code is 400\", function () {\r",
-											"    pm.response.to.have.status(400);\r",
-											"});\r",
-											"pm.test(\"Creation should fail\", function () {\r",
-											"    var result = pm.response.json();\r",
-											"    pm.expect(result.error).to.contain(\"'WiFiConfigs' failed on the 'excluded_if' tag\")\r",
-											"});"
-										],
-										"type": "text/javascript",
-										"packages": {}
-									}
-								}
-							],
-							"request": {
-								"method": "POST",
-								"header": [
-									{
-										"key": "Content-Type",
-										"value": "application/json"
-									},
-									{
-										"key": "X-RPS-API-Key",
-										"value": "APIKEYFORRPS123!",
-										"disabled": true
-									}
-								],
-								"body": {
-									"mode": "raw",
-									"raw": "{\r\n    \"profileName\": \"wifi-profile\",\r\n    \"amtPassword\": \"Intel123!\",\r\n    \"mebxPassword\": \"Intel123!\",\r\n    \"activation\": \"ccmactivate\",\r\n    \"tags\": [\"tag1\"],\r\n    \"dhcpEnabled\": false,\r\n    \"wifiConfigs\": [\r\n        {\r\n            \"priority\": 1,\r\n            \"profileName\": \"home2\"\r\n        },\r\n        {\r\n            \"priority\": 2,\r\n            \"profileName\": \"office\"\r\n        }\r\n    ]\r\n}"
-								},
-								"url": {
-									"raw": "{{protocol}}://{{host}}/api/v1/admin/profiles/",
-									"protocol": "{{protocol}}",
-									"host": [
-										"{{host}}"
-									],
-									"path": [
-										"api",
-										"v1",
-										"admin",
-										"profiles",
-										""
-									]
-								}
-							},
-							"response": []
-						},
-						{
 							"name": "Create AMT profile with priority greater than 255 for wifiConfig",
 							"event": [
 								{
@@ -4177,60 +4123,6 @@
 								"body": {
 									"mode": "raw",
 									"raw": "{\r\n    \"profileName\": \"wifi-profile\",\r\n    \"amtPassword\": \"Intel123!\",\r\n    \"mebxPassword\": \"Intel123!\",\r\n    \"activation\": \"ccmactivate\",\r\n    \"tags\": [\"tag1\"],\r\n    \"dhcpEnabled\": true,\r\n    \"wifiConfigs\": [\r\n        {\r\n            \"priority\": 1,\r\n            \"profileName\": \"home2\"\r\n        },\r\n        {\r\n            \"priority\": -1,\r\n            \"profileName\": \"office\"\r\n        }\r\n    ]\r\n}"
-								},
-								"url": {
-									"raw": "{{protocol}}://{{host}}/api/v1/admin/profiles/",
-									"protocol": "{{protocol}}",
-									"host": [
-										"{{host}}"
-									],
-									"path": [
-										"api",
-										"v1",
-										"admin",
-										"profiles",
-										""
-									]
-								}
-							},
-							"response": []
-						},
-						{
-							"name": "Create AMT profile with wifiConfigs and without DHCP enabled",
-							"event": [
-								{
-									"listen": "test",
-									"script": {
-										"exec": [
-											"pm.test(\"Status code is 400\", function () {\r",
-											"    pm.response.to.have.status(400);\r",
-											"});\r",
-											"pm.test(\"Creation should fail\", function () {\r",
-											"    var result = pm.response.json();\r",
-											"    pm.expect(result.error).to.contain(\"'WiFiConfigs' failed on the 'excluded_if' tag\")\r",
-											"});"
-										],
-										"type": "text/javascript",
-										"packages": {}
-									}
-								}
-							],
-							"request": {
-								"method": "POST",
-								"header": [
-									{
-										"key": "Content-Type",
-										"value": "application/json"
-									},
-									{
-										"key": "X-RPS-API-Key",
-										"value": "APIKEYFORRPS123!",
-										"disabled": true
-									}
-								],
-								"body": {
-									"mode": "raw",
-									"raw": "{\r\n    \"profileName\": \"wifi-profile\",\r\n    \"amtPassword\": \"Intel123!\",\r\n    \"mebxPassword\": \"Intel123!\",\r\n    \"activation\": \"ccmactivate\",\r\n    \"tags\": [\"tag1\"],\r\n    \"wifiConfigs\": [\r\n        {\r\n            \"priority\": 1,\r\n            \"profileName\": \"home2\"\r\n        },\r\n        {\r\n            \"priority\": 2,\r\n            \"profileName\": \"office\"\r\n        }\r\n    ]\r\n}"
 								},
 								"url": {
 									"raw": "{{protocol}}://{{host}}/api/v1/admin/profiles/",
@@ -4479,60 +4371,6 @@
 							"response": []
 						},
 						{
-							"name": "Create AMT profile with DHCP enabled false and Wifi configs",
-							"event": [
-								{
-									"listen": "test",
-									"script": {
-										"exec": [
-											"pm.test(\"Status code is 400\", function () {\r",
-											"    pm.response.to.have.status(400);\r",
-											"});\r",
-											"pm.test(\"Creation should fail\", function () {\r",
-											"    var result = pm.response.json();\r",
-											"    pm.expect(result.error).to.contain(\"'WiFiConfigs' failed on the 'excluded_if' tag\")\r",
-											"});"
-										],
-										"type": "text/javascript",
-										"packages": {}
-									}
-								}
-							],
-							"request": {
-								"method": "PATCH",
-								"header": [
-									{
-										"key": "Content-Type",
-										"value": "application/json"
-									},
-									{
-										"key": "X-RPS-API-Key",
-										"value": "APIKEYFORRPS123!",
-										"disabled": true
-									}
-								],
-								"body": {
-									"mode": "raw",
-									"raw": "{\r\n    \"profileName\": \"wifi-profile\",\r\n    \"amtPassword\": \"Intel123!\",\r\n    \"mebxPassword\": \"Intel123!\",\r\n    \"activation\": \"ccmactivate\",\r\n    \"tags\": [\"tag1\"],\r\n    \"dhcpEnabled\": false,\r\n    \"wifiConfigs\": [\r\n        {\r\n            \"priority\": 1,\r\n            \"profileName\": \"home2\"\r\n        },\r\n        {\r\n            \"priority\": 2,\r\n            \"profileName\": \"office\"\r\n        }\r\n    ]\r\n}"
-								},
-								"url": {
-									"raw": "{{protocol}}://{{host}}/api/v1/admin/profiles/",
-									"protocol": "{{protocol}}",
-									"host": [
-										"{{host}}"
-									],
-									"path": [
-										"api",
-										"v1",
-										"admin",
-										"profiles",
-										""
-									]
-								}
-							},
-							"response": []
-						},
-						{
 							"name": "Create AMT profile with priority greater than 255 for wifiConfig",
 							"event": [
 								{
@@ -4703,18 +4541,25 @@
 							"response": []
 						},
 						{
-							"name": "Update AMT Profile - with wificonfigs and without DHCP enabled",
+							"name": "Update AMT Profile - wifiConfigs with DHCP disabled",
 							"event": [
 								{
 									"listen": "test",
 									"script": {
 										"exec": [
-											"pm.test(\"Status code is 400\", function () {\r",
-											"    pm.response.to.have.status(400);\r",
+											"var result = pm.response.json();\r",
+											"pm.globals.set(\"wifiProfileVersion\", result.version);\r",
+											"\r",
+											"pm.test(\"Status code is 200\", function () {\r",
+											"    pm.response.to.have.status(200);\r",
 											"});\r",
-											"pm.test(\"Creation should fail\", function () {\r",
+											"pm.test(\"Update should keep wifiConfigs on a static profile\", function () {\r",
 											"    var result = pm.response.json();\r",
-											"    pm.expect(result.error).to.contain(\"'WiFiConfigs' failed on the 'excluded_if' tag\")\r",
+											"    pm.expect(result.profileName).to.eql(\"wifi-profile\"),\r",
+											"    pm.expect(result.dhcpEnabled).to.equal(false)\r",
+											"    pm.expect(result.wifiConfigs.length).to.equal(2)\r",
+											"    pm.expect(result.wifiConfigs[0].profileName).to.equal(\"home\")\r",
+											"    pm.expect(result.wifiConfigs[1].profileName).to.equal(\"office\")\r",
 											"});"
 										],
 										"type": "text/javascript",
