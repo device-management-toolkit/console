@@ -59,6 +59,18 @@ Warning: Key Not Found, Generate new key? Y/N
 
 > **Linux Users**: If you encounter `"Object does not exist at path '/'"` after answering 'Y', this indicates your system lacks a keychain service. Install a keychain manager (like `seahorse`) and restart Console binary.
 
+### Upgrading Vault-backed instances
+
+Stop all older Console instances and other unprotected writers before starting the upgraded instances. Do not overlap them while they can write the encryption key secret.
+
+Optionally, after all instances are upgraded, enable Vault KV v2 `cas_required` on the encryption key secret only:
+
+```shell
+vault kv metadata put -cas-required=true <mount>/<path>/keys
+```
+
+Do not enable `cas_required` for the whole mount. Other secrets are still written without a version check, and those writes would fail. Older writers without CAS support will also fail. This setting does not prevent deletion of secret metadata or intentional updates to the encryption key field.
+
 ---
 
 ## For Developers
