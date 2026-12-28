@@ -1097,8 +1097,8 @@ func TestUpdatePartial(t *testing.T) {
 			GetByID(context.Background(), "device-guid-123", "tenant-id-456").
 			Return(existing, nil)
 		repo.EXPECT().
-			Update(context.Background(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, actualEntity *entity.Device) (bool, error) {
+			UpdateFields(context.Background(), gomock.Any(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, actualEntity *entity.Device, _ map[string]bool) (bool, error) {
 				require.NotNil(t, actualEntity)
 				require.JSONEq(t, expectedDeviceInfoJSON, actualEntity.DeviceInfo)
 
@@ -1262,8 +1262,8 @@ func TestUpdatePreservesFirstDiscovered(t *testing.T) {
 		GetByID(context.Background(), "device-guid-123", "tenant-id-456").
 		Return(existing, nil)
 	repo.EXPECT().
-		Update(context.Background(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, actualEntity *entity.Device) (bool, error) {
+		UpdateFields(context.Background(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, actualEntity *entity.Device, _ map[string]bool) (bool, error) {
 			var info dto.DeviceInfo
 			require.NoError(t, json.Unmarshal([]byte(actualEntity.DeviceInfo), &info))
 
@@ -1325,8 +1325,8 @@ func TestUpdatePreservesFirstDiscoveredWholesale(t *testing.T) {
 		GetByID(context.Background(), "device-guid-123", "tenant-id-456").
 		Return(existing, nil)
 	repo.EXPECT().
-		Update(context.Background(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, actualEntity *entity.Device) (bool, error) {
+		UpdateFields(context.Background(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, actualEntity *entity.Device, _ map[string]bool) (bool, error) {
 			var info dto.DeviceInfo
 			require.NoError(t, json.Unmarshal([]byte(actualEntity.DeviceInfo), &info))
 
@@ -1515,8 +1515,8 @@ func TestUpdateWithCredentialsManagesDiscoveredDevice(t *testing.T) {
 
 			repo.EXPECT().GetByID(context.Background(), "device-guid-123", "tenant-id-456").Return(existing, nil).Times(2)
 			repo.EXPECT().
-				Update(context.Background(), gomock.Any()).
-				DoAndReturn(func(_ context.Context, actual *entity.Device) (bool, error) {
+				UpdateFields(context.Background(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, actual *entity.Device, _ map[string]bool) (bool, error) {
 					var info dto.DeviceInfo
 					require.NoError(t, json.Unmarshal([]byte(actual.DeviceInfo), &info))
 					require.NotNil(t, info.Discovered)
@@ -1765,9 +1765,13 @@ func TestUpdate_ConnectionType(t *testing.T) {
 				GetByID(context.Background(), "device-guid-123", "tenant-id-456").
 				Return(tt.stored, nil)
 			repo.EXPECT().
-				Update(context.Background(), gomock.Any()).
-				DoAndReturn(func(_ context.Context, d *entity.Device) (bool, error) {
+				UpdateFields(context.Background(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, d *entity.Device, writeFields map[string]bool) (bool, error) {
 					require.Equal(t, tt.want, d.ConnectionType)
+
+					if tt.want != tt.stored.ConnectionType {
+						require.True(t, writeFields["connectiontype"])
+					}
 
 					return true, nil
 				})
@@ -1777,10 +1781,12 @@ func TestUpdate_ConnectionType(t *testing.T) {
 			management.EXPECT().DestroyWsmanClient(gomock.Any())
 
 			in := tt.in
+			originalConnectionTypeSelection := tt.fields["connectiontype"]
 
 			got, err := useCase.Update(context.Background(), &in, tt.fields)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got.ConnectionType)
+			require.Equal(t, originalConnectionTypeSelection, tt.fields["connectiontype"], "request mask must not be mutated")
 		})
 	}
 

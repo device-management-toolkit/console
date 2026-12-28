@@ -56,6 +56,7 @@ type (
 		// and lastUpdated with it, in one statement; no other column is touched.
 		// It returns false when no record matches oldGUID with readDeviceInfo.
 		ChangeGUID(ctx context.Context, oldGUID, newGUID, tenantID, readDeviceInfo, deviceInfo, lastUpdated string) (bool, error)
+		UpdateFields(ctx context.Context, d *entity.Device, fields map[string]bool) (bool, error)
 		Insert(ctx context.Context, d *entity.Device) (string, error)
 		GetByColumn(ctx context.Context, columnName, queryValue, tenantID string) ([]entity.Device, error)
 		// GetActivated returns every managed device: anything not left in Discovered,

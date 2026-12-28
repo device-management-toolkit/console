@@ -26,8 +26,8 @@ type deviceUpdateFields struct {
 	GUID             string  `bson:"guid"`
 	Hostname         string  `bson:"hostname"`
 	Tags             string  `bson:"tags"`
-	MPSInstance      string  `bson:"mpsinstance"`
-	ConnectionStatus bool    `bson:"connectionstatus"`
+	MPSInstance      *string `bson:"mpsinstance,omitempty"`
+	ConnectionStatus *bool   `bson:"connectionstatus,omitempty"`
 	MPSUsername      string  `bson:"mpsusername"`
 	TenantID         string  `bson:"tenantid"`
 	FriendlyName     string  `bson:"friendlyname"`
@@ -45,7 +45,7 @@ type deviceUpdateFields struct {
 }
 
 type deviceUpdateDocument struct {
-	Set deviceUpdateFields `bson:"$set"`
+	Set any `bson:"$set"`
 }
 
 // deviceRestoreFields is a record update that also clears the soft-delete
@@ -58,6 +58,8 @@ type deviceRestoreFields struct {
 }
 
 const maxGUIDMatches = 2
+
+const deviceConnectionStatus = "connectionstatus"
 
 var _ devices.Repository = (*DeviceRepo)(nil)
 
@@ -231,6 +233,10 @@ func (r *DeviceRepo) Delete(ctx context.Context, guid, tenantID string) (bool, e
 }
 
 func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error) {
+	return r.UpdateFields(ctx, d, nil)
+}
+
+func (r *DeviceRepo) UpdateFields(ctx context.Context, d *entity.Device, fields map[string]bool) (bool, error) {
 	if !identifierRegex.MatchString(d.GUID) {
 		return false, errDeviceDatabase.Wrap("Update", "validate", nil)
 	}
@@ -239,12 +245,17 @@ func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error)
 		return false, errDeviceDatabase.Wrap("Update", "validate", nil)
 	}
 
+	var update any = recordUpdateFields(d)
+	if fields != nil {
+		update = recordPartialUpdateFields(d, fields)
+	}
+
 	// Only a live device is written, so an edit cannot revive one deleted
 	// since the caller read it.
 	res, err := r.col.UpdateOne(
 		ctx,
 		liveFilter(bson.M{fieldGUID: d.GUID, fieldTenantID: d.TenantID}),
-		deviceUpdateDocument{Set: recordUpdateFields(d)},
+		deviceUpdateDocument{Set: update},
 	)
 	if err != nil {
 		return false, errDeviceDatabase.Wrap("Update", "UpdateOne", err)
@@ -256,13 +267,64 @@ func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error)
 // recordUpdateFields lists every client-editable field of d. The explicit list
 // mirrors sqldb/device.go:recordUpdate so a new field must be wired in
 // intentionally. id, createddate, and the soft-delete pair are left out.
+func recordPartialUpdateFields(d *entity.Device, fields map[string]bool) bson.M {
+	set := bson.M{"lastupdated": d.LastUpdated}
+
+	values := map[string]any{
+		"mpsinstance":      d.MPSInstance,
+		"connectionstatus": d.ConnectionStatus,
+		"hostname":         d.Hostname,
+		"mpsusername":      d.MPSUsername,
+		"tags":             d.Tags,
+		"friendlyname":     d.FriendlyName,
+		"dnssuffix":        d.DNSSuffix,
+		"username":         d.Username,
+		fieldPassword:      d.Password,
+		"mpspassword":      d.MPSPassword,
+		fieldMEBXPassword:  d.MEBXPassword,
+		"usetls":           d.UseTLS,
+		"allowselfsigned":  d.AllowSelfSigned,
+		"certhash":         d.CertHash,
+		"producttype":      d.ProductType,
+		"connectiontype":   d.ConnectionType,
+		fieldDeviceInfo:    d.DeviceInfo,
+	}
+	for field, value := range values {
+		if fields[field] && field != fieldDeviceInfo && field != "connectiontype" {
+			set[field] = value
+		}
+	}
+
+	if fields["mpsusername"] || fields["connectiontype"] {
+		set["connectiontype"] = d.ConnectionType
+	}
+
+	if updatesDeviceInfo(fields) {
+		set[fieldDeviceInfo] = d.DeviceInfo
+		set["currentmode"] = d.CurrentMode
+		set["discovered"] = d.Discovered
+	}
+
+	return set
+}
+
+func updatesDeviceInfo(fields map[string]bool) bool {
+	for field := range fields {
+		if field == fieldDeviceInfo || strings.HasPrefix(field, fieldDeviceInfo+".") || field == fieldPassword {
+			return true
+		}
+	}
+
+	return false
+}
+
 func recordUpdateFields(d *entity.Device) deviceUpdateFields {
 	return deviceUpdateFields{
 		GUID:             d.GUID,
 		Hostname:         d.Hostname,
 		Tags:             d.Tags,
-		MPSInstance:      d.MPSInstance,
-		ConnectionStatus: d.ConnectionStatus,
+		MPSInstance:      &d.MPSInstance,
+		ConnectionStatus: &d.ConnectionStatus,
 		MPSUsername:      d.MPSUsername,
 		TenantID:         d.TenantID,
 		FriendlyName:     d.FriendlyName,
@@ -361,7 +423,7 @@ func (r *DeviceRepo) UpdateConnectionStatus(ctx context.Context, guid string, st
 
 	now := time.Now()
 
-	set := bson.M{"connectionstatus": status}
+	set := bson.M{deviceConnectionStatus: status}
 	if status {
 		set["lastconnected"] = now
 	} else {
@@ -623,9 +685,9 @@ func (r *DeviceRepo) SoftDelete(ctx context.Context, guid, tenantID string) (boo
 			fieldIsDeleted:   true,
 			fieldDeletedDate: entity.Timestamp(time.Now()),
 			// A deleted record needs no credentials; Restore writes new ones.
-			"password":     "",
-			"mpspassword":  nil,
-			"mebxpassword": nil,
+			fieldPassword:     "",
+			"mpspassword":     nil,
+			fieldMEBXPassword: nil,
 		}},
 	)
 	if err != nil {

@@ -515,7 +515,7 @@ func (dr *deviceRoutes) pinDeviceCertificate(c *gin.Context) {
 
 	item.CertHash = certToPin.SHA256Fingerprint
 
-	item, err = dr.t.Update(c.Request.Context(), item, nil)
+	item, err = dr.t.Update(c.Request.Context(), item, map[string]bool{"certhash": true})
 	if err != nil {
 		dr.l.Error(err, "http - devices - v1 - deleteDeviceCertificate - update")
 		ErrorResponse(c, err)
@@ -548,7 +548,7 @@ func (dr *deviceRoutes) deleteDeviceCertificate(c *gin.Context) {
 
 	item.CertHash = ""
 
-	item, err = dr.t.Update(c.Request.Context(), item, nil)
+	item, err = dr.t.Update(c.Request.Context(), item, map[string]bool{"certhash": true})
 	if err != nil {
 		dr.l.Error(err, "http - devices - v1 - deleteDeviceCertificate - update")
 		ErrorResponse(c, err)

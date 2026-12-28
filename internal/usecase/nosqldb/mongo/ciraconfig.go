@@ -121,7 +121,7 @@ func (r *CIRARepo) Update(ctx context.Context, c *entity.CIRAConfig) (bool, erro
 			"mpsaddress":             c.MPSAddress,
 			"mpsport":                c.MPSPort,
 			"username":               c.Username,
-			"password":               c.Password,
+			fieldPassword:            c.Password,
 			"commonname":             c.CommonName,
 			"serveraddressformat":    c.ServerAddressFormat,
 			"authmethod":             c.AuthMethod,

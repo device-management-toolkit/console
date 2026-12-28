@@ -166,7 +166,7 @@ func (r *ProfileRepo) Update(ctx context.Context, p *entity.Profile) (bool, erro
 		"amtpassword":                p.AMTPassword,
 		"generaterandompassword":     p.GenerateRandomPassword,
 		"ciraconfigname":             nullIfEmptyPtr(p.CIRAConfigName),
-		"mebxpassword":               p.MEBXPassword,
+		fieldMEBXPassword:            p.MEBXPassword,
 		"generaterandommebxpassword": p.GenerateRandomMEBxPassword,
 		fieldTags:                    p.Tags,
 		"dhcpenabled":                p.DHCPEnabled,

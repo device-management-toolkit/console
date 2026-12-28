@@ -1946,7 +1946,7 @@ func TestDeviceRepo_SoftDelete(t *testing.T) {
 
 	live := &entity.Device{GUID: "guid-live", TenantID: "tenant1", CertHash: &certHash, Hostname: "live-host", Tags: "shared", ID: "id-live", CreatedDate: "2026-01-01T00:00:00Z"}
 	secret := "encrypted-secret"
-	doomed := &entity.Device{GUID: "guid-doomed", TenantID: "tenant1", CertHash: &certHash, Hostname: "doomed-host", Tags: "shared,doomed", ID: "id-doomed", CreatedDate: "2026-02-02T00:00:00Z", Password: secret, MPSPassword: &secret, MEBXPassword: &secret}
+	doomed := &entity.Device{GUID: "guid-doomed", TenantID: "tenant1", CertHash: &certHash, Hostname: "doomed-host", Tags: "shared,doomed", ID: "id-doomed", CreatedDate: "2026-02-02T00:00:00Z", Password: secret, MPSPassword: &secret, MEBXPassword: &secret, MPSInstance: "old-instance"}
 
 	for _, d := range []*entity.Device{live, doomed} {
 		_, err := repo.Insert(ctx, d)
@@ -2030,7 +2030,7 @@ func TestDeviceRepo_SoftDelete(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, restoredLive, "Restore must not match a live row")
 
-	readded := &entity.Device{GUID: "guid-doomed", TenantID: "tenant1", CertHash: &certHash, Hostname: "new-host", ID: "id-new", CreatedDate: "2026-03-03T00:00:00Z"}
+	readded := &entity.Device{GUID: "guid-doomed", TenantID: "tenant1", CertHash: &certHash, Hostname: "new-host", ID: "id-new", CreatedDate: "2026-03-03T00:00:00Z", MPSInstance: "new-instance", ConnectionStatus: true}
 
 	ok, err := repo.Restore(ctx, readded)
 	require.NoError(t, err)
@@ -2050,6 +2050,8 @@ func TestDeviceRepo_SoftDelete(t *testing.T) {
 	require.False(t, restored.IsDeleted)
 	require.Empty(t, restored.DeletedDate)
 	require.Equal(t, "new-host", restored.Hostname)
+	require.Equal(t, "new-instance", restored.MPSInstance)
+	require.True(t, restored.ConnectionStatus)
 	require.Equal(t, "id-doomed", restored.ID, "restore keeps the original id")
 	require.Equal(t, "2026-02-02T00:00:00Z", restored.CreatedDate, "restore keeps the original createddate")
 }
@@ -2116,3 +2118,125 @@ func TestDeviceRepo_ChangeGUID(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, changed, "ChangeGUID must not match a soft-deleted row")
 }
+
+func TestDeviceRepo_UpdateFieldsPreservesConcurrentConnection(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+	defer dbConn.Close()
+
+	_, err := dbConn.ExecContext(context.Background(),
+		`INSERT INTO devices (guid, tenantid, hostname, mpsinstance, connectionstatus) VALUES (?, ?, ?, ?, ?)`,
+		"guid1", "tenant1", "old-host", "old-instance", false)
+	require.NoError(t, err)
+
+	_, err = dbConn.ExecContext(context.Background(),
+		`UPDATE devices SET mpsinstance = ?, connectionstatus = ? WHERE guid = ?`,
+		"new-instance", true, "guid1")
+	require.NoError(t, err)
+
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+	stale := &entity.Device{GUID: "guid1", TenantID: "tenant1", Hostname: "new-host", MPSInstance: "old-instance", CertHash: Certhash}
+
+	updated, err := repo.UpdateFields(context.Background(), stale, map[string]bool{"hostname": true})
+	require.NoError(t, err)
+	require.True(t, updated)
+
+	var (
+		hostname, instance string
+		connected          bool
+	)
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT hostname, mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid1").Scan(&hostname, &instance, &connected))
+	assert.Equal(t, "new-host", hostname)
+	assert.Equal(t, "new-instance", instance)
+	assert.True(t, connected)
+}
+
+func TestDeviceRepo_UpdateFieldsConnectionLifecycle(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		fields        map[string]bool
+		disconnect    bool
+		wantInstance  string
+		wantConnected bool
+	}{
+		{name: "preserve disconnect", fields: map[string]bool{"hostname": true}, disconnect: true},
+		{name: "explicit instance", fields: map[string]bool{"mpsinstance": true}, wantInstance: "patch-instance", wantConnected: true},
+		{name: "explicit status", fields: map[string]bool{"connectionstatus": true}, wantInstance: "new-instance"},
+		{name: "full update", wantInstance: "patch-instance"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			dbConn := setupDeviceTable(t)
+			defer dbConn.Close()
+
+			_, err := dbConn.ExecContext(context.Background(),
+				`INSERT INTO devices (guid, tenantid, hostname, mpsinstance, connectionstatus) VALUES (?, ?, ?, ?, ?)`,
+				"guid1", "tenant1", "old-host", "old-instance", false)
+			require.NoError(t, err)
+
+			initialInstance, initialConnected := "new-instance", true
+			if test.disconnect {
+				initialInstance, initialConnected = "", false
+			}
+
+			_, err = dbConn.ExecContext(context.Background(),
+				`UPDATE devices SET mpsinstance = ?, connectionstatus = ? WHERE guid = ?`,
+				initialInstance, initialConnected, "guid1")
+			require.NoError(t, err)
+
+			repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+			stale := &entity.Device{GUID: "guid1", TenantID: "tenant1", Hostname: "new-host", MPSInstance: "patch-instance", CertHash: Certhash}
+			updated, err := repo.UpdateFields(context.Background(), stale, test.fields)
+			require.NoError(t, err)
+			require.True(t, updated)
+
+			var (
+				storedInstance  string
+				storedConnected bool
+			)
+			require.NoError(t, dbConn.QueryRowContext(context.Background(),
+				"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid1").Scan(&storedInstance, &storedConnected))
+			assert.Equal(t, test.wantInstance, storedInstance)
+			assert.Equal(t, test.wantConnected, storedConnected)
+		})
+	}
+}
+
+func TestDeviceRepo_CertificateUpdatePreservesLifecycle(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+
+	defer dbConn.Close()
+
+	_, err := dbConn.ExecContext(context.Background(),
+		`INSERT INTO devices (guid, tenantid, hostname, mpsinstance, connectionstatus, certhash) VALUES (?, ?, ?, ?, ?, ?)`,
+		"guid1", "tenant1", "host", "console-new", true, "old-cert")
+	require.NoError(t, err)
+
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+
+	stale := &entity.Device{GUID: "guid1", TenantID: "tenant1", Hostname: "stale-host", MPSInstance: "console-old", ConnectionStatus: false, CertHash: ptr("new-cert")}
+	updated, err := repo.UpdateFields(context.Background(), stale, map[string]bool{"certhash": true})
+	require.NoError(t, err)
+	require.True(t, updated)
+
+	var (
+		hostname, instance, cert string
+		connected                bool
+	)
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT hostname, mpsinstance, connectionstatus, certhash FROM devices WHERE guid = ?", "guid1").Scan(&hostname, &instance, &connected, &cert))
+	assert.Equal(t, "host", hostname)
+	assert.Equal(t, "console-new", instance)
+	assert.True(t, connected)
+	assert.Equal(t, "new-cert", cert)
+}
+
+func ptr[T any](v T) *T { return &v }

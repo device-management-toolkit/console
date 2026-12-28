@@ -322,7 +322,14 @@ func (uc *UseCase) Update(ctx context.Context, d *dto.Device, fields map[string]
 	// Refreshed on every record edit; dtoToEntity doesn't copy it from the DTO.
 	d1.LastUpdated = entity.Timestamp(time.Now())
 
-	updated, err := uc.repo.Update(ctx, d1)
+	var updated bool
+	if fields == nil {
+		updated, err = uc.repo.Update(ctx, d1)
+	} else {
+		writeFields := withConnectionType(fields, d.ConnectionType, d1.ConnectionType)
+		updated, err = uc.repo.UpdateFields(ctx, d1, writeFields)
+	}
+
 	if err != nil {
 		return nil, ErrDatabase.Wrap("Update", "uc.repo.Update", err)
 	}
@@ -402,6 +409,21 @@ func (uc *UseCase) Insert(ctx context.Context, d *dto.Device) (*dto.Device, erro
 	}
 
 	return d2, nil
+}
+
+func withConnectionType(fields map[string]bool, before, after string) map[string]bool {
+	if before == after {
+		return fields
+	}
+
+	writeFields := make(map[string]bool, len(fields)+1)
+	for field, selected := range fields {
+		writeFields[field] = selected
+	}
+
+	writeFields["connectiontype"] = true
+
+	return writeFields
 }
 
 // patchedConnectionType picks the connectionType after a PATCH. An explicit
