@@ -22,6 +22,11 @@ type DeviceRepo struct {
 	log logger.Interface
 }
 
+const (
+	deviceInfoField     = "deviceinfo"
+	connectionTypeField = "connectiontype"
+)
+
 var (
 	ErrDeviceDatabase  = repoerrors.DatabaseError{Console: consoleerrors.CreateConsoleError("DeviceRepo")}
 	ErrDeviceNotUnique = repoerrors.NotUniqueError{Console: consoleerrors.CreateConsoleError("DeviceRepo")}
@@ -590,8 +595,6 @@ func (r *DeviceRepo) recordUpdate(d *entity.Device) squirrel.UpdateBuilder {
 		Set("guid", d.GUID).
 		Set("hostname", d.Hostname).
 		Set("tags", d.Tags).
-		Set("mpsinstance", d.MPSInstance).
-		Set("connectionstatus", d.ConnectionStatus).
 		Set("mpsusername", d.MPSUsername).
 		Set("tenantid", d.TenantID).
 		Set("friendlyname", d.FriendlyName).
@@ -613,18 +616,28 @@ func (r *DeviceRepo) recordUpdate(d *entity.Device) squirrel.UpdateBuilder {
 		Where("guid = ? AND tenantid = ?", d.GUID, d.TenantID)
 }
 
-// Update writes d over the live device with the same GUID and tenant. It
-// returns false when there is none, which includes a device deleted since the
-// caller read it. id and createddate are immutable and are not written.
-func (r *DeviceRepo) Update(_ context.Context, d *entity.Device) (bool, error) {
-	sqlQuery, args, err := r.recordUpdate(d).
+func (r *DeviceRepo) Update(ctx context.Context, d *entity.Device) (bool, error) {
+	return r.UpdateFields(ctx, d, nil)
+}
+
+func (r *DeviceRepo) UpdateFields(ctx context.Context, d *entity.Device, fields map[string]bool) (bool, error) {
+	builder := r.recordUpdate(d)
+	if fields != nil {
+		builder = r.partialUpdate(d, fields)
+	} else {
+		builder = builder.
+			Set("mpsinstance", d.MPSInstance).
+			Set("connectionstatus", d.ConnectionStatus)
+	}
+
+	sqlQuery, args, err := builder.
 		Where(liveWhere).
 		ToSql()
 	if err != nil {
 		return false, ErrDeviceDatabase.Wrap("Update", "r.Builder", err)
 	}
 
-	res, err := r.Pool.ExecContext(context.Background(), sqlQuery, args...)
+	res, err := r.Pool.ExecContext(ctx, sqlQuery, args...)
 	if err != nil {
 		return false, ErrDeviceDatabase.Wrap("Update", "r.Pool.Exec", err)
 	}
@@ -635,6 +648,64 @@ func (r *DeviceRepo) Update(_ context.Context, d *entity.Device) (bool, error) {
 	}
 
 	return rowsAffected > 0, nil
+}
+
+func (r *DeviceRepo) partialUpdate(d *entity.Device, fields map[string]bool) squirrel.UpdateBuilder {
+	builder := r.Builder.
+		Update("devices").
+		Set("lastupdated", d.LastUpdated).
+		Where("guid = ? AND tenantid = ?", d.GUID, d.TenantID)
+
+	for field, value := range deviceUpdateValues(d) {
+		if fields[field] && field != deviceInfoField && field != connectionTypeField {
+			builder = builder.Set(field, value)
+		}
+	}
+
+	if fields["mpsusername"] || fields[connectionTypeField] {
+		builder = builder.Set(connectionTypeField, d.ConnectionType)
+	}
+
+	if updatesDeviceInfo(fields) {
+		builder = builder.
+			Set(deviceInfoField, d.DeviceInfo).
+			Set("currentmode", d.CurrentMode).
+			Set("discovered", d.Discovered)
+	}
+
+	return builder
+}
+
+func deviceUpdateValues(d *entity.Device) map[string]any {
+	return map[string]any{
+		"mpsinstance":      d.MPSInstance,
+		"connectionstatus": d.ConnectionStatus,
+		"hostname":         d.Hostname,
+		"mpsusername":      d.MPSUsername,
+		"tags":             d.Tags,
+		"friendlyname":     d.FriendlyName,
+		"dnssuffix":        d.DNSSuffix,
+		"username":         d.Username,
+		"password":         d.Password,
+		"mpspassword":      d.MPSPassword,
+		"mebxpassword":     d.MEBXPassword,
+		"usetls":           d.UseTLS,
+		"allowselfsigned":  d.AllowSelfSigned,
+		"certhash":         d.CertHash,
+		"producttype":      d.ProductType,
+		"connectiontype":   d.ConnectionType,
+		"deviceinfo":       d.DeviceInfo,
+	}
+}
+
+func updatesDeviceInfo(fields map[string]bool) bool {
+	for field := range fields {
+		if field == deviceInfoField || strings.HasPrefix(field, deviceInfoField+".") || field == "password" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // UpdateConnectionStatus updates only the connection status and timestamps.
@@ -790,6 +861,8 @@ func (r *DeviceRepo) GetByColumn(_ context.Context, columnName, queryValue, tena
 // when it has none. Returns false when no deleted device matches.
 func (r *DeviceRepo) Restore(_ context.Context, d *entity.Device) (bool, error) {
 	sqlQuery, args, err := r.recordUpdate(d).
+		Set("mpsinstance", d.MPSInstance).
+		Set("connectionstatus", d.ConnectionStatus).
 		Set("isdeleted", false).
 		Set("deleteddate", "").
 		// What RPS stored for the device belongs to the activation the delete ended.

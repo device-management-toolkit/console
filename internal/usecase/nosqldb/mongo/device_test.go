@@ -148,6 +148,32 @@ func TestDeviceRepo_Update_OmitsImmutableIdentityColumns(t *testing.T) {
 	require.Contains(t, set, "lastupdated", "lastupdated must be refreshed via Update")
 }
 
+func TestDeviceRepo_UpdateFields_PreservesConnectionLifecycle(t *testing.T) {
+	t.Parallel()
+
+	db, md, cc := newMonitoredDB(t)
+	md.AddResponses(updateResponse(1))
+
+	repo := mongo.NewDeviceRepo(db)
+	updated, err := repo.UpdateFields(context.Background(), &entity.Device{
+		GUID:             "g1",
+		TenantID:         "t1",
+		MPSInstance:      "stale-instance",
+		ConnectionStatus: false,
+		Hostname:         "new-host",
+	}, map[string]bool{"hostname": true})
+	require.NoError(t, err)
+	require.True(t, updated)
+
+	cmd, found := cc.byName("update")
+	require.True(t, found, "expected an update command to be sent")
+
+	set := updateSetKeys(t, cmd)
+	require.Contains(t, set, "hostname")
+	require.NotContains(t, set, "mpsinstance")
+	require.NotContains(t, set, "connectionstatus")
+}
+
 // TestDeviceRepo_UpdateLastSeen_OmitsLastUpdate: the heartbeat path writes only
 // lastseen, never lastupdated.
 func TestDeviceRepo_UpdateLastSeen_OmitsLastUpdate(t *testing.T) {

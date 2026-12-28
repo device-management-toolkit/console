@@ -8,6 +8,8 @@ const (
 	fieldGUID                 = "guid"
 	fieldID                   = "id"
 	fieldDeviceInfo           = "deviceinfo"
+	fieldPassword             = "password"
+	fieldMEBXPassword         = "mebxpassword"
 	fieldProfileName          = "profilename"
 	fieldConfigName           = "configname"
 	fieldDomainSuffix         = "domainsuffix"

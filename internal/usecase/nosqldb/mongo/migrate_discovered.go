@@ -83,7 +83,7 @@ func MigrateDiscoveredActivatedToManaged(ctx context.Context, db *mongo.Database
 	// A missing or non-string deviceinfo is left as it is.
 	update := mongo.Pipeline{{{Key: opSet, Value: bson.D{
 		{Key: fieldDiscovered, Value: false},
-		{Key: "deviceinfo", Value: bson.D{{Key: opCond, Value: bson.D{
+		{Key: fieldDeviceInfo, Value: bson.D{{Key: opCond, Value: bson.D{
 			{Key: "if", Value: bson.D{{Key: "$eq", Value: bson.A{bson.D{{Key: "$type", Value: deviceInfoRef}}, "string"}}}},
 			{Key: "then", Value: bson.D{{Key: opReplaceAl, Value: bson.D{
 				{Key: "input", Value: deviceInfoRef},
