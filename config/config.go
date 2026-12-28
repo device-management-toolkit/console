@@ -129,6 +129,7 @@ type (
 		Repo                 string `env-required:"true" yaml:"repo" env:"APP_REPO"`
 		Version              string `env-required:"true"`
 		CommonName           string `env-required:"true" yaml:"common_name" env:"APP_COMMON_NAME"`
+		InstanceName         string `yaml:"instance_name" env:"CONSOLE_INSTANCE_NAME"`
 		EncryptionKey        string `yaml:"encryption_key" env:"APP_ENCRYPTION_KEY"`
 		AllowInsecureCiphers bool   `yaml:"allow_insecure_ciphers" env:"APP_ALLOW_INSECURE_CIPHERS"`
 		DisableCIRA          bool   `yaml:"disable_cira" env:"APP_DISABLE_CIRA"`
@@ -279,6 +280,7 @@ func defaultConfig() *Config {
 			Repo:                 "device-management-toolkit/console",
 			Version:              "DEVELOPMENT",
 			CommonName:           getPreferredIPAddress(),
+			InstanceName:         "",
 			EncryptionKey:        "",
 			AllowInsecureCiphers: false,
 			DisableCIRA:          true,

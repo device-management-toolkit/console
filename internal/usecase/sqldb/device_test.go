@@ -2130,13 +2130,10 @@ func TestDeviceRepo_UpdateFieldsPreservesConcurrentConnection(t *testing.T) {
 		"guid1", "tenant1", "old-host", "old-instance", false)
 	require.NoError(t, err)
 
-	_, err = dbConn.ExecContext(context.Background(),
-		`UPDATE devices SET mpsinstance = ?, connectionstatus = ? WHERE guid = ?`,
-		"new-instance", true, "guid1")
-	require.NoError(t, err)
-
 	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
 	stale := &entity.Device{GUID: "guid1", TenantID: "tenant1", Hostname: "new-host", MPSInstance: "old-instance", CertHash: Certhash}
+
+	require.NoError(t, repo.SetConnectionInstance(context.Background(), "guid1", "new-instance"))
 
 	updated, err := repo.UpdateFields(context.Background(), stale, map[string]bool{"hostname": true})
 	require.NoError(t, err)
@@ -2180,32 +2177,123 @@ func TestDeviceRepo_UpdateFieldsConnectionLifecycle(t *testing.T) {
 				"guid1", "tenant1", "old-host", "old-instance", false)
 			require.NoError(t, err)
 
-			initialInstance, initialConnected := "new-instance", true
+			repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+			require.NoError(t, repo.SetConnectionInstance(context.Background(), "guid1", "new-instance"))
+
 			if test.disconnect {
-				initialInstance, initialConnected = "", false
+				require.NoError(t, repo.ClearConnectionInstance(context.Background(), "guid1", "new-instance"))
 			}
 
-			_, err = dbConn.ExecContext(context.Background(),
-				`UPDATE devices SET mpsinstance = ?, connectionstatus = ? WHERE guid = ?`,
-				initialInstance, initialConnected, "guid1")
-			require.NoError(t, err)
-
-			repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
 			stale := &entity.Device{GUID: "guid1", TenantID: "tenant1", Hostname: "new-host", MPSInstance: "patch-instance", CertHash: Certhash}
 			updated, err := repo.UpdateFields(context.Background(), stale, test.fields)
 			require.NoError(t, err)
 			require.True(t, updated)
 
 			var (
-				storedInstance  string
-				storedConnected bool
+				instance  string
+				connected bool
 			)
 			require.NoError(t, dbConn.QueryRowContext(context.Background(),
-				"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid1").Scan(&storedInstance, &storedConnected))
-			assert.Equal(t, test.wantInstance, storedInstance)
-			assert.Equal(t, test.wantConnected, storedConnected)
+				"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid1").Scan(&instance, &connected))
+			assert.Equal(t, test.wantInstance, instance)
+			assert.Equal(t, test.wantConnected, connected)
 		})
 	}
+}
+
+func TestDeviceRepo_SetAndClearConnectionInstance(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+
+	defer dbConn.Close()
+
+	_, err := dbConn.ExecContext(context.Background(),
+		`INSERT INTO devices (guid, hostname, tags, mpsinstance, connectionstatus, mpsusername, tenantid, friendlyname, dnssuffix, deviceinfo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"guid-instance", "host", "", "", false, "mpsuser", "tenant1", "friendly", "dns", "info")
+	require.NoError(t, err)
+
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+
+	require.NoError(t, repo.SetConnectionInstance(context.Background(), "guid-instance", "console-1"))
+
+	var (
+		instance  string
+		connected bool
+	)
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid-instance").Scan(&instance, &connected))
+	assert.Equal(t, "console-1", instance)
+	assert.True(t, connected)
+
+	// A stale connection must not clear ownership held by a newer instance.
+	require.NoError(t, repo.ClearConnectionInstance(context.Background(), "guid-instance", "console-2"))
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid-instance").Scan(&instance, &connected))
+	assert.Equal(t, "console-1", instance)
+	assert.True(t, connected)
+
+	require.NoError(t, repo.ClearConnectionInstance(context.Background(), "guid-instance", "console-1"))
+	require.NoError(t, dbConn.QueryRowContext(context.Background(),
+		"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", "guid-instance").Scan(&instance, &connected))
+	assert.Empty(t, instance)
+	assert.False(t, connected)
+}
+
+func TestDeviceRepo_SetConnectionInstanceMissingDevice(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+
+	defer dbConn.Close()
+
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "missing-device", "console-1"))
+}
+
+func TestDeviceRepo_ClearInstanceStatus(t *testing.T) {
+	t.Parallel()
+	dbConn := setupDeviceTable(t)
+
+	defer dbConn.Close()
+
+	for _, row := range []struct{ guid, instance string }{{"guid-one", "console-1"}, {"guid-two", "console-2"}} {
+		_, err := dbConn.ExecContext(context.Background(),
+			`INSERT INTO devices (guid, hostname, tags, mpsinstance, connectionstatus, mpsusername, tenantid, friendlyname, dnssuffix, deviceinfo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			row.guid, "host", "", row.instance, true, "mpsuser", "tenant1", "friendly", "dns", "info")
+		require.NoError(t, err)
+	}
+
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+
+	require.NoError(t, repo.ClearInstanceStatus(context.Background(), "console-1"))
+
+	for _, want := range []struct {
+		guid, instance string
+		connected      bool
+	}{{"guid-one", "", false}, {"guid-two", "console-2", true}} {
+		var (
+			instance  string
+			connected bool
+		)
+		require.NoError(t, dbConn.QueryRowContext(context.Background(),
+			"SELECT mpsinstance, connectionstatus FROM devices WHERE guid = ?", want.guid).Scan(&instance, &connected))
+		assert.Equal(t, want.instance, instance)
+		assert.Equal(t, want.connected, connected)
+	}
+}
+
+func TestDeviceRepo_ConnectionInstanceDatabaseErrors(t *testing.T) {
+	t.Parallel()
+
+	dbConn := setupDeviceTable(t)
+
+	require.NoError(t, dbConn.Close())
+
+	repo := sqldb.NewDeviceRepo(CreateSQLConfig(dbConn, false), mocks.NewMockLogger(nil))
+	require.Error(t, repo.SetConnectionInstance(context.Background(), "guid", "console-1"))
+	require.Error(t, repo.ClearConnectionInstance(context.Background(), "guid", "console-1"))
+	require.Error(t, repo.ClearInstanceStatus(context.Background(), "console-1"))
 }
 
 func TestDeviceRepo_CertificateUpdatePreservesLifecycle(t *testing.T) {

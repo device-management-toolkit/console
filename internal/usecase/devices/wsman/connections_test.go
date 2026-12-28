@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	wsmanClient "github.com/device-management-toolkit/go-wsman-messages/v2/pkg/wsman/client"
 )
 
 func TestSetConnectionEntry(t *testing.T) {
@@ -208,4 +210,40 @@ func TestWriteToConnection(t *testing.T) {
 	require.NoError(t, <-done)
 	// Should have lazily initialized the store
 	require.NotNil(t, entry.APFChannelStore)
+}
+
+func TestPublishDirectConnectionPreservesCIRA(t *testing.T) {
+	t.Parallel()
+
+	key := "test-publish-direct-preserves-cira"
+	ciraEntry := &ConnectionEntry{IsCIRA: true}
+	directEntry := newExpiringEntry(key, wsmanClient.Parameters{Target: "192.0.2.10", Username: "admin", Password: "secret"})
+
+	SetConnectionEntry(key, ciraEntry)
+
+	cached, requestEntry := publishDirectConnection(key, directEntry)
+
+	require.Same(t, ciraEntry, cached, "the winning CIRA entry remains cached")
+	require.Same(t, directEntry, requestEntry, "the in-flight request keeps its configured direct entry")
+	require.Same(t, directEntry.WsmanMessages.Client, requestEntry.WsmanMessages.Client)
+	require.Same(t, ciraEntry, GetConnectionEntry(key))
+	t.Cleanup(func() { RemoveConnection(key) })
+}
+
+func TestRemoveConnectionIfCurrent(t *testing.T) {
+	t.Parallel()
+
+	key := "test-remove-current"
+	oldEntry := &ConnectionEntry{}
+	newEntry := &ConnectionEntry{}
+
+	SetConnectionEntry(key, oldEntry)
+	require.True(t, RemoveConnectionIfCurrent(key, oldEntry))
+	require.Nil(t, GetConnectionEntry(key))
+
+	SetConnectionEntry(key, newEntry)
+	require.False(t, RemoveConnectionIfCurrent(key, oldEntry))
+	require.Same(t, newEntry, GetConnectionEntry(key))
+
+	t.Cleanup(func() { RemoveConnection(key) })
 }

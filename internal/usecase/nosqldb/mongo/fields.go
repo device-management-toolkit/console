@@ -10,6 +10,7 @@ const (
 	fieldDeviceInfo           = "deviceinfo"
 	fieldPassword             = "password"
 	fieldMEBXPassword         = "mebxpassword"
+	fieldMPSInstance          = "mpsinstance"
 	fieldProfileName          = "profilename"
 	fieldConfigName           = "configname"
 	fieldDomainSuffix         = "domainsuffix"

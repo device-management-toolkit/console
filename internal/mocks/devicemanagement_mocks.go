@@ -292,6 +292,34 @@ func (mr *MockDeviceManagementRepositoryMockRecorder) ChangeGUID(ctx, oldGUID, n
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChangeGUID", reflect.TypeOf((*MockDeviceManagementRepository)(nil).ChangeGUID), ctx, oldGUID, newGUID, tenantID, readDeviceInfo, deviceInfo, lastUpdated)
 }
 
+// ClearConnectionInstance mocks base method.
+func (m *MockDeviceManagementRepository) ClearConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearConnectionInstance", ctx, guid, instanceName)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ClearConnectionInstance indicates an expected call of ClearConnectionInstance.
+func (mr *MockDeviceManagementRepositoryMockRecorder) ClearConnectionInstance(ctx, guid, instanceName any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearConnectionInstance", reflect.TypeOf((*MockDeviceManagementRepository)(nil).ClearConnectionInstance), ctx, guid, instanceName)
+}
+
+// ClearInstanceStatus mocks base method.
+func (m *MockDeviceManagementRepository) ClearInstanceStatus(ctx context.Context, instanceName string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearInstanceStatus", ctx, instanceName)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ClearInstanceStatus indicates an expected call of ClearInstanceStatus.
+func (mr *MockDeviceManagementRepositoryMockRecorder) ClearInstanceStatus(ctx, instanceName any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearInstanceStatus", reflect.TypeOf((*MockDeviceManagementRepository)(nil).ClearInstanceStatus), ctx, instanceName)
+}
+
 // Delete mocks base method.
 func (m *MockDeviceManagementRepository) Delete(ctx context.Context, guid, tenantID string) (bool, error) {
 	m.ctrl.T.Helper()
@@ -488,6 +516,20 @@ func (mr *MockDeviceManagementRepositoryMockRecorder) Restore(ctx, d any) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Restore", reflect.TypeOf((*MockDeviceManagementRepository)(nil).Restore), ctx, d)
 }
 
+// SetConnectionInstance mocks base method.
+func (m *MockDeviceManagementRepository) SetConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetConnectionInstance", ctx, guid, instanceName)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetConnectionInstance indicates an expected call of SetConnectionInstance.
+func (mr *MockDeviceManagementRepositoryMockRecorder) SetConnectionInstance(ctx, guid, instanceName any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetConnectionInstance", reflect.TypeOf((*MockDeviceManagementRepository)(nil).SetConnectionInstance), ctx, guid, instanceName)
+}
+
 // SoftDelete mocks base method.
 func (m *MockDeviceManagementRepository) SoftDelete(ctx context.Context, guid, tenantID string) (bool, error) {
 	m.ctrl.T.Helper()
@@ -627,6 +669,34 @@ func (m *MockDeviceManagementFeature) CancelUserConsent(ctx context.Context, gui
 func (mr *MockDeviceManagementFeatureMockRecorder) CancelUserConsent(ctx, guid, tenantID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelUserConsent", reflect.TypeOf((*MockDeviceManagementFeature)(nil).CancelUserConsent), ctx, guid, tenantID)
+}
+
+// ClearConnectionInstance mocks base method.
+func (m *MockDeviceManagementFeature) ClearConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearConnectionInstance", ctx, guid, instanceName)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ClearConnectionInstance indicates an expected call of ClearConnectionInstance.
+func (mr *MockDeviceManagementFeatureMockRecorder) ClearConnectionInstance(ctx, guid, instanceName any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearConnectionInstance", reflect.TypeOf((*MockDeviceManagementFeature)(nil).ClearConnectionInstance), ctx, guid, instanceName)
+}
+
+// ClearInstanceStatus mocks base method.
+func (m *MockDeviceManagementFeature) ClearInstanceStatus(ctx context.Context, instanceName string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearInstanceStatus", ctx, instanceName)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ClearInstanceStatus indicates an expected call of ClearInstanceStatus.
+func (mr *MockDeviceManagementFeatureMockRecorder) ClearInstanceStatus(ctx, instanceName any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearInstanceStatus", reflect.TypeOf((*MockDeviceManagementFeature)(nil).ClearInstanceStatus), ctx, instanceName)
 }
 
 // CreateAlarmOccurrences mocks base method.
@@ -1314,6 +1384,20 @@ func (m *MockDeviceManagementFeature) SetBootOptions(ctx context.Context, guid, 
 func (mr *MockDeviceManagementFeatureMockRecorder) SetBootOptions(ctx, guid, tenantID, bootSetting any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetBootOptions", reflect.TypeOf((*MockDeviceManagementFeature)(nil).SetBootOptions), ctx, guid, tenantID, bootSetting)
+}
+
+// SetConnectionInstance mocks base method.
+func (m *MockDeviceManagementFeature) SetConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetConnectionInstance", ctx, guid, instanceName)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetConnectionInstance indicates an expected call of SetConnectionInstance.
+func (mr *MockDeviceManagementFeatureMockRecorder) SetConnectionInstance(ctx, guid, instanceName any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetConnectionInstance", reflect.TypeOf((*MockDeviceManagementFeature)(nil).SetConnectionInstance), ctx, guid, instanceName)
 }
 
 // SetFeatures mocks base method.

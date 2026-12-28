@@ -124,7 +124,10 @@ func NewGoWSMANMessages(log logger.Interface, safeRequirements security.Cryptor)
 }
 
 func (g GoWSMANMessages) DestroyWsmanClient(device dto.Device) {
-	entry := GetConnectionEntry(device.GUID)
+	destroyWsmanClientEntry(device.GUID, GetConnectionEntry(device.GUID))
+}
+
+func destroyWsmanClientEntry(guid string, entry *ConnectionEntry) {
 	if entry == nil {
 		return
 	}
@@ -137,7 +140,7 @@ func (g GoWSMANMessages) DestroyWsmanClient(device dto.Device) {
 	}
 
 	entry.Timer.Stop()
-	RemoveConnection(device.GUID)
+	RemoveConnectionIfCurrent(guid, entry)
 }
 
 func (g GoWSMANMessages) Worker() {
@@ -295,9 +298,13 @@ func (g GoWSMANMessages) setupWsmanClientInternal(device entity.Device, isRedire
 
 	newEntry := newExpiringEntry(device.GUID, clientParams)
 	newEntry.WsmanMessages.Client.IsAuthenticated()
-	SetConnectionEntry(device.GUID, newEntry)
 
-	return newEntry, nil
+	cached, requestEntry := publishDirectConnection(device.GUID, newEntry)
+	if cached != newEntry {
+		newEntry.Timer.Stop()
+	}
+
+	return requestEntry, nil
 }
 
 // waitForAuthentication polls until an in-flight request finishes the device
@@ -306,7 +313,6 @@ func (g GoWSMANMessages) setupWsmanClientInternal(device entity.Device, isRedire
 // slow to authenticate no longer delays every other device's setup (#1247).
 func waitForAuthentication(ctx context.Context, guid string, entry *ConnectionEntry, pending client.WSMan, clientParams client.Parameters) (*ConnectionEntry, error) {
 	ticker := time.NewTicker(waitForAuthTickTime)
-
 	defer ticker.Stop()
 
 	timeout := time.After(waitForAuth)
@@ -346,19 +352,23 @@ func newExpiringEntry(guid string, clientParams client.Parameters) *ConnectionEn
 // over CIRA, or the entry was replaced) is left alone.
 func expiryTimer(guid string, entry *ConnectionEntry) *time.Timer {
 	return time.AfterFunc(expireAfter, func() {
-		removeConnectionEntry(guid, entry)
+		RemoveConnectionIfCurrent(guid, entry)
 	})
 }
 
-// removeConnectionEntry deletes the cached entry for guid only while it is
-// still the given entry.
-func removeConnectionEntry(guid string, entry *ConnectionEntry) {
+// RemoveConnectionIfCurrent removes guid only if it still points to currentEntry.
+func RemoveConnectionIfCurrent(guid string, currentEntry *ConnectionEntry) bool {
 	connectionsMu.Lock()
 	defer connectionsMu.Unlock()
 
-	if connections[guid] == entry {
-		delete(connections, guid)
+	entry, ok := connections[guid]
+	if !ok || entry != currentEntry {
+		return false
 	}
+
+	delete(connections, guid)
+
+	return true
 }
 
 // RemoveConnection safely deletes a connection entry from the global map.
@@ -383,6 +393,19 @@ func SetConnectionEntry(guid string, entry *ConnectionEntry) {
 	defer connectionsMu.Unlock()
 
 	connections[guid] = entry
+}
+
+func publishDirectConnection(guid string, entry *ConnectionEntry) (cached, request *ConnectionEntry) {
+	connectionsMu.Lock()
+	defer connectionsMu.Unlock()
+
+	if current := connections[guid]; current != nil {
+		return current, entry
+	}
+
+	connections[guid] = entry
+
+	return entry, entry
 }
 
 // replaceConnectionEntry swaps stale for replacement under the map lock and
@@ -2017,7 +2040,8 @@ func (c *ConnectionEntry) GetCertificates() (Certificates, error) {
 	}
 
 	certificates := Certificates{
-		ConcreteDependencyResponse:   concreteDepResponse.Body.PullResponse,
+		ConcreteDependencyResponse: concreteDepResponse.Body.PullResponse,
+
 		PublicKeyCertificateResponse: pubKeyCertResponse.Body.RefinedPullResponse,
 		PublicPrivateKeyPairResponse: pubPrivKeyPairResponse.Body.RefinedPullResponse,
 		CIMCredentialContextResponse: cimCredContextResponse.Body.PullResponse,
