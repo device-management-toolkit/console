@@ -440,6 +440,64 @@ func (r *DeviceRepo) UpdateConnectionStatus(ctx context.Context, guid string, st
 
 // UpdateLastSeen fires on every CIRA heartbeat, so it touches only lastseen —
 // never lastupdated (would amplify writes at scale).
+
+func (r *DeviceRepo) SetConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	if !identifierRegex.MatchString(guid) {
+		return errDeviceDatabase.Wrap("SetConnectionInstance", "validate", nil)
+	}
+
+	now := time.Now()
+
+	result, err := r.col.UpdateOne(
+		ctx,
+		bson.M{fieldGUID: guid},
+		bson.M{opSet: bson.M{fieldMPSInstance: instanceName, deviceConnectionStatus: true, "lastconnected": now}},
+	)
+	if err != nil {
+		return errDeviceDatabase.Wrap("SetConnectionInstance", "UpdateOne", err)
+	}
+
+	if result.MatchedCount == 0 {
+		return errDeviceDatabase.Wrap("SetConnectionInstance", "device not found", mongo.ErrNoDocuments)
+	}
+
+	return nil
+}
+
+func (r *DeviceRepo) ClearConnectionInstance(ctx context.Context, guid, instanceName string) error {
+	if !identifierRegex.MatchString(guid) {
+		return errDeviceDatabase.Wrap("ClearConnectionInstance", "validate", nil)
+	}
+
+	now := time.Now()
+
+	_, err := r.col.UpdateOne(
+		ctx,
+		bson.M{fieldGUID: guid, fieldMPSInstance: instanceName},
+		bson.M{opSet: bson.M{fieldMPSInstance: nil, deviceConnectionStatus: false, "lastdisconnected": now}},
+	)
+	if err != nil {
+		return errDeviceDatabase.Wrap("ClearConnectionInstance", "UpdateOne", err)
+	}
+
+	return nil
+}
+
+func (r *DeviceRepo) ClearInstanceStatus(ctx context.Context, instanceName string) error {
+	now := time.Now()
+
+	_, err := r.col.UpdateMany(
+		ctx,
+		bson.M{fieldMPSInstance: instanceName},
+		bson.M{opSet: bson.M{fieldMPSInstance: nil, deviceConnectionStatus: false, "lastdisconnected": now}},
+	)
+	if err != nil {
+		return errDeviceDatabase.Wrap("ClearInstanceStatus", "UpdateMany", err)
+	}
+
+	return nil
+}
+
 func (r *DeviceRepo) UpdateLastSeen(ctx context.Context, guid string) error {
 	if !identifierRegex.MatchString(guid) {
 		return errDeviceDatabase.Wrap("UpdateLastSeen", "validate", nil)

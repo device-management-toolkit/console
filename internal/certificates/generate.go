@@ -210,6 +210,10 @@ func LoadOrGenerateRootCertificateWithVault(store security.Storager, addThumbPri
 		if err == nil {
 			log.Println("Root certificate loaded from Vault")
 
+			if writeErr := saveCertAndKeyToFiles("root", cert.Raw, key); writeErr != nil {
+				return nil, nil, fmt.Errorf("write root certificate files: %w", writeErr)
+			}
+
 			return cert, key, nil
 		}
 

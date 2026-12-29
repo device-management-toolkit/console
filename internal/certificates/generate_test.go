@@ -263,6 +263,33 @@ func TestIssueWebServerCertificate_ReturnsParsedCert(t *testing.T) { //nolint:pa
 	assert.False(t, reparsed.IsCA)
 }
 
+func TestLoadOrGenerateRootCertificateWithVault_LoadsFromVault(t *testing.T) { //nolint:paralleltest // uses os.Chdir
+	cleanup := setupConfigDir(t)
+	defer cleanup()
+
+	cert, key := generateTestCertAndKey(t)
+	certPEM, keyPEM := certAndKeyToPEM(cert, key)
+
+	mockStore := new(MockObjectStorager)
+	mockStore.On("GetObject", "certs/root").Return(map[string]string{
+		"cert": certPEM,
+		"key":  keyPEM,
+	}, nil)
+
+	loadedCert, loadedKey, err := LoadOrGenerateRootCertificateWithVault(mockStore, false, "test-root", "US", "TestOrg", false)
+	assert.NoError(t, err)
+	assert.NotNil(t, loadedCert)
+	assert.NotNil(t, loadedKey)
+
+	_, certErr := os.Stat(RootCertPath)
+	assert.NoError(t, certErr, "root certificate file should exist on disk after Vault load")
+
+	_, keyErr := os.Stat(RootKeyPath)
+	assert.NoError(t, keyErr, "root key file should exist on disk after Vault load")
+
+	mockStore.AssertExpectations(t)
+}
+
 func TestLoadOrGenerateWebServerCertificateWithVault_LoadsFromVault(t *testing.T) { //nolint:paralleltest // uses os.Chdir
 	cleanup := setupConfigDir(t)
 	defer cleanup()
